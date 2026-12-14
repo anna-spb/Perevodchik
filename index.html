@@ -33,6 +33,7 @@ footer{padding:10px 14px calc(10px + env(safe-area-inset-bottom));border-top:1px
 .row{display:flex;gap:8px;flex-wrap:wrap}.row>*{flex:1 1 auto}
 input,textarea,select{font:inherit;font-size:16px;min-height:44px;padding:6px 10px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--ink);width:100%}
 textarea{min-height:70px}
+.ru.wait{opacity:.5}
 small{color:var(--mute)}
 details{font-size:15px}
 </style>
@@ -57,11 +58,15 @@ details{font-size:15px}
     <summary>Настройки</summary>
     <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
       <div class="row"><input id="key" type="password" placeholder="Ключ Gemini (AIza…)" autocomplete="off"><button id="savek">Сохранить и проверить</button></div>
-      <label><small>Модель</small><select id="model"></select></label>
+      <label><small>Модель, которая распознаёт звук</small><select id="model"></select></label>
+      <label><small>Модель, которая переводит текст</small><select id="tmodel"></select></label>
+      <div class="row"><button id="probe">Проверить все модели ключа</button></div>
+      <small>✓ бесплатно отвечает на твоём ключе. 🔒 Google даёт её только с оплатой: на бесплатном ключе у неё лимит 0. ⏳ бесплатный лимит на сегодня кончился, обнулится в 10:00. Выбранная модель закрепляется; другую я беру сама, только если у выбранной кончился лимит.</small>
       <label><small>Режим перевода</small>
         <select id="mode"><option value="chunks" selected>Кусками: обычная модель Gemini</option><option value="live">Потоком: Gemini Live Translate (переводит через английский)</option></select></label>
       <label><small>Задержка: длиннее кусок = точнее и меньше запросов, короче = быстрее</small>
         <select id="chunk"><option value="5">Быстро (≈5–10 с)</option><option value="8" selected>Обычно (≈8–14 с)</option><option value="12">Экономно (≈12–20 с)</option></select></label>
+      <label><small>О чём встреча (помогает переводу)</small><input id="topic" dir="auto"></label>
       <label><small>Слова, имена и термины встречи (по одному в строке, можно «иврит = русский»)</small><textarea id="gl" dir="auto"></textarea></label>
       <small id="usage"></small>
       <small>Ключ хранится только в этом телефоне. Звук кусками уходит в Google Gemini, там распознаётся и переводится. На бесплатном ключе Google может использовать эти записи для улучшения своих моделей, и их могут читать люди.</small>
@@ -81,6 +86,10 @@ let entries = []; try { entries = JSON.parse(ls.get('gm-log') || '[]'); } catch 
 let fs = +ls.get('gm-fs') || 28;
 let models = []; try { models = JSON.parse(ls.get('gm-models') || '[]'); } catch (_) {}
 let model = ls.get('gm-model') || '';
+let tmodel = ls.get('gm-tmodel') || '';
+let okm = {}; try { okm = JSON.parse(ls.get('gm-ok') || '{}'); } catch (_) {}
+let shape = {}; try { shape = JSON.parse(ls.get('gm-shape') || '{}'); } catch (_) {}
+let bad = {}; try { bad = JSON.parse(ls.get('gm-bad') || '{}'); } catch (_) {}
 const today = () => new Date(Date.now() - 8 * 3600e3).toISOString().slice(0, 10); // Google's quota day is Pacific time
 let usage = {}; try { usage = JSON.parse(ls.get('gm-usage') || '{}'); } catch (_) {}
 if (usage.day !== today()) usage = { day: today(), n: {}, out: {} };
@@ -90,6 +99,8 @@ $('#gl').value = ls.get('gm-gl') || '';
 $('#chunk').value = ls.get('gm-chunk') || '8';
 $('#gl').onchange = () => ls.set('gm-gl', $('#gl').value);
 $('#chunk').onchange = () => ls.set('gm-chunk', $('#chunk').value);
+$('#topic').value = ls.get('gm-topic') || 'Рабочая встреча в израильской хайтек-компании: ИИ, автоматизация тестирования, разработка.';
+$('#topic').onchange = () => ls.set('gm-topic', $('#topic').value);
 const applyFs = () => { document.documentElement.style.setProperty('--fs', fs + 'px'); ls.set('gm-fs', fs); };
 applyFs();
 $('#fsm').onclick = () => { fs = Math.max(16, fs - 3); applyFs(); };
@@ -101,37 +112,62 @@ $('#fsp').onclick = () => { fs = Math.min(56, fs + 3); applyFs(); };
 // top ones a one-word question and keeps the first that answers, so paid-only models are skipped.
 const verOf = n => { const m = n.match(/gemini-(\d+)(?:\.(\d+))?/); return m ? (+m[1]) * 100 + (+(m[2] || 0)) : 0; };
 const isLite = n => /lite/.test(n);
-function sortNames(names) { return names.slice().sort((a, b) => (isLite(a) - isLite(b)) || (verOf(b) - verOf(a)) || (/preview/.test(a) - /preview/.test(b)) || a.length - b.length || (a < b ? -1 : 1)); }
+const tier = n => isLite(n) ? 2 : /-pro\b/.test(n) ? 0 : 1;
+function sortNames(names) { return names.slice().sort((a, b) => (isLite(a) - isLite(b)) || (verOf(b) - verOf(a)) || (tier(a) - tier(b)) || (/preview/.test(a) - /preview/.test(b)) || a.length - b.length || (a < b ? -1 : 1)); }
 function rankModels(list) {
   const ok = list.filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
     .map(m => String(m.name || '').replace(/^models\//, ''))
-    .filter(n => /^gemini-/.test(n) && !/(tts|image|live|audio|embed|thinking|exp|robotics|computer|native|nano|veo|imagen|translate|omni)/.test(n));
+    .filter(n => /^gemini-/.test(n) && !/(tts|image|live|audio|embed|robotics|computer|veo|imagen|translate)/.test(n));
   return sortNames(ok);
 }
-async function probeModels() {
-  let tried = 0;
+// Asks every model of the key one tiny question and remembers which answer for free.
+async function probeModels(all) {
+  let tried = 0, first = null;
   for (const m of models) {
-    if (usage.out[m] || bad[m]) continue;
-    if (++tried > 8) break;
+    if (!all && (usage.out[m] || bad[m])) continue;
+    if (!all && ++tried > 8) break;
+    if (all) say('Проверяю ' + m + '…');
     try {
       const r = await fetch(API + 'models/' + m + ':generateContent', { method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
         body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'Ответь одним словом: да' }] }] }) });
-      if (r.ok) { model = m; ls.set('gm-model', model); fillModels(); return m; }
+      if (r.ok) { okm[m] = 1; delete bad[m]; delete usage.out[m]; if (!first) first = m; if (!all) break; continue; }
       const t = await r.text().catch(() => '');
-      if (r.status === 429 && !/limit:\s*0\b/.test(t)) { usage.out[m] = 1; ls.set('gm-usage', JSON.stringify(usage)); } // free quota used up today
-      else { bad[m] = 1; ls.set('gm-bad', JSON.stringify(bad)); } // not free for this key, or not usable
+      delete okm[m];
+      if (r.status === 429 && !/limit:\s*0\b/.test(t)) usage.out[m] = 1; // free quota used up today
+      else bad[m] = (r.status === 429 || r.status === 403) ? 'paid' : 'err';
     } catch (_) {}
   }
-  return null;
+  ls.set('gm-ok', JSON.stringify(okm)); ls.set('gm-bad', JSON.stringify(bad)); ls.set('gm-usage', JSON.stringify(usage));
+  if (first) {
+    if (!ls.get('gm-pin') || !okm[model]) { model = first; ls.set('gm-model', model); }
+    if (!ls.get('gm-tpin') || !okm[tmodel]) { tmodel = first; ls.set('gm-tmodel', tmodel); }
+  }
+  fillModels();
+  return first;
 }
+const mark = m => okm[m] ? '✓ ' : bad[m] === 'paid' ? '🔒 ' : usage.out && usage.out[m] ? '⏳ ' : bad[m] ? '✗ ' : '';
 function fillModels() {
-  const sel = $('#model'); sel.innerHTML = '';
-  if (!models.length) { sel.innerHTML = '<option value="">сначала сохрани ключ</option>'; return; }
-  if (!models.includes(model)) model = models[0];
-  for (const m of models) { const o = document.createElement('option'); o.value = o.textContent = m; sel.append(o); }
-  sel.value = model; ls.set('gm-model', model);
+  for (const [id, cur] of [['#model', model], ['#tmodel', tmodel]]) {
+    const sel = $(id); if (!sel) continue; sel.innerHTML = '';
+    if (!models.length) { sel.innerHTML = '<option value="">сначала сохрани ключ</option>'; continue; }
+    for (const m of models) { const o = document.createElement('option'); o.value = m; o.textContent = mark(m) + m; sel.append(o); }
+    sel.value = cur;
+  }
+  if (!models.includes(model)) { model = models[0] || ''; }
+  if (!models.includes(tmodel)) { tmodel = model; }
+  if ($('#model')) $('#model').value = model; if ($('#tmodel')) $('#tmodel').value = tmodel;
+  ls.set('gm-model', model); ls.set('gm-tmodel', tmodel);
 }
-$('#model').onchange = () => { model = $('#model').value; ls.set('gm-model', model); };
+const pinNote = m => bad[m] === 'paid' ? ' Она платная на твоём ключе, Google, скорее всего, откажет, и я возьму следующую бесплатную.' : '';
+$('#model').onchange = () => { model = $('#model').value; ls.set('gm-model', model); ls.set('gm-pin', '1'); say('Звук распознаёт ' + model + '.' + pinNote(model)); };
+$('#tmodel').onchange = () => { tmodel = $('#tmodel').value; ls.set('gm-tmodel', tmodel); ls.set('gm-tpin', '1'); say('Переводит ' + tmodel + '.' + pinNote(tmodel)); };
+$('#probe').onclick = async () => {
+  if (!key) { say('Сначала вставь ключ.', true); return; }
+  try { await loadModels(); } catch (e) { say('Ключ не подошёл: ' + e.message, true); return; }
+  const m = await probeModels(true);
+  const n = Object.keys(okm).filter(x => models.includes(x)).length;
+  say(m ? 'Бесплатно отвечают ' + n + ' из ' + models.length + ' моделей, они с галочкой в списках.' : 'Сейчас ни одна модель бесплатно не ответила.', !m);
+};
 async function loadModels() {
   const r = await fetch(API + 'models?pageSize=200', { headers: { 'x-goog-api-key': key } });
   const j = await r.json().catch(() => ({}));
@@ -144,15 +180,15 @@ async function loadModels() {
 $('#savek').onclick = async () => {
   key = $('#key').value.trim(); ls.set('gm-key', key);
   if (!key) { say('Ключ пустой.', true); return; }
-  say('Проверяю ключ…'); bad = {}; shape = {}; ls.set('gm-bad', '{}'); ls.set('gm-shape', '{}');
-  try { await loadModels(); say('Ключ работает. Ищу лучшую бесплатную модель…'); const m = await probeModels();
-    if (m) { say('Ключ работает. Модель: ' + m + '. Можно слушать.'); $('#set').open = false; } else say('Ключ рабочий, но ни одна модель сейчас не ответила. Возможно, кончился дневной лимит.', true); }
+  say('Проверяю ключ…'); bad = {}; okm = {}; shape = {}; ls.set('gm-bad', '{}'); ls.set('gm-shape', '{}');
+  try { await loadModels(); say('Ключ работает. Проверяю, какие модели бесплатные…'); const m = await probeModels(true);
+    if (m) { say('Ключ работает. Звук: ' + model + ', перевод: ' + tmodel + '. Можно слушать. Модели можно поменять ниже.'); $('#set').open = false; } else say('Ключ рабочий, но ни одна модель сейчас не ответила. Возможно, кончился дневной лимит.', true); }
   catch (e) { say('Ключ не подошёл: ' + e.message, true); }
 };
 fillModels();
-if (ls.get('gm-rank') !== '4' && key && models.length) { usage.out = {}; models = sortNames(models); ls.set('gm-models', JSON.stringify(models)); fillModels();
-  loadModels().catch(() => {}).then(probeModels).then(m => { if (m) say('Модель: ' + m + '. Можно слушать.'); }); }
-ls.set('gm-rank', '4');
+if (ls.get('gm-rank') !== '5' && key && models.length) { usage.out = {}; models = sortNames(models); ls.set('gm-models', JSON.stringify(models)); fillModels();
+  loadModels().catch(() => {}).then(() => probeModels(true)).then(m => { if (m) say('Проверила модели ключа. Звук: ' + model + ', перевод: ' + tmodel + '. Поменять можно в настройках.'); }); }
+ls.set('gm-rank', '5');
 function showUsage() { const parts = Object.entries(usage.n).map(([m, n]) => m + ': ' + n); $('#usage').textContent = parts.length ? 'Запросов сегодня: ' + parts.join(', ') : ''; }
 showUsage();
 
@@ -164,11 +200,11 @@ function draw() {
   logEl.innerHTML = '';
   for (const e of entries) {
     const d = document.createElement('div'); d.className = 'e' + (e.sum ? ' sum' : '');
-    const r = document.createElement('div'); r.className = 'ru'; r.textContent = e.ru; d.append(r);
+    const r = document.createElement('div'); r.className = e.wait ? 'ru wait' : 'ru'; r.textContent = e.wait ? 'перевожу…' : e.ru; d.append(r);
     if (e.he) { const h = document.createElement('div'); h.className = 'he'; h.lang = 'he'; h.textContent = e.he; d.append(h); }
     logEl.append(d);
   }
-  if (pending) { const p = document.createElement('div'); p.className = 'pend'; p.textContent = 'перевожу…'; logEl.append(p); }
+  if (pending) { const p = document.createElement('div'); p.className = 'pend'; p.textContent = 'распознаю…'; logEl.append(p); }
   if (atBottom) logEl.scrollTop = logEl.scrollHeight;
 }
 draw();
@@ -178,8 +214,8 @@ let ctx = null, src = null, proc = null, stream = null, lock = null, running = f
 let cur = [], curLen = 0, curSpeech = 0, silentRun = 0, noise = 0.004, rate = 48000;
 const queue = [];
 let lastWav = null, overlapPrev = false, overlapNext = false;
-const stat = { sent: 0, words: 0, empty: 0, skip: 0, err: 0 };
-function showStat() { const u = $('#usage'); if (u && running) u.textContent = 'Кусков: отправлено ' + stat.sent + ', с текстом ' + stat.words + ', пустых ' + stat.empty + ', тишина ' + stat.skip + ', ошибок ' + stat.err; }
+const stat = { sent: 0, words: 0, empty: 0, skip: 0, err: 0, tr: 0 };
+function showStat() { const u = $('#usage'); if (u && running) u.textContent = 'Кусков: отправлено ' + stat.sent + ', с текстом ' + stat.words + ', пустых ' + stat.empty + ', тишина ' + stat.skip + ', переводов ' + stat.tr + ', ошибок ' + stat.err; }
 
 function rms(f) { let s = 0; for (let i = 0; i < f.length; i++) s += f[i] * f[i]; return Math.sqrt(s / f.length); }
 
@@ -268,44 +304,58 @@ function b64(u8) { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += 
 
 /* ---------- Gemini ---------- */
 function glossary() { return ($('#gl').value || '').trim(); }
-function sysPrompt() {
+function topic() { return ($('#topic').value || '').trim(); }
+// Step 1: audio -> exact words, nothing else.
+function asrPrompt() {
   const g = glossary();
-  return 'Ты синхронный переводчик для русскоязычной сотрудницы, которая не знает иврита. Тебе приходит кусок записи живой встречи (несколько человек в комнате, телефон на столе). ' +
-    'Задача: 1) he: точно распознай сказанное на иврите (английские слова оставь как есть); 2) ru: переведи на естественный разговорный русский, по смыслу, без канцелярита. ' +
-    'he: запиши дословно ВСЁ, что слышно, все реплики подряд, ничего не пропуская и не сокращая; слова-паразиты (כאילו, יעני, נו) можно опустить. Неразборчивое место помечай (?) вместо слова. Никогда не придумывай слова, темы и названия, которых не слышно. Пустые строки верни только если в записи нет речи вообще. ' +
-    'ru: переведи всё, что записано в he, целиком. ' +
-    'Если говорят по-английски или по-русски, всё равно дай перевод на русский. Имена людей и названия продуктов не переводи.' +
-    (g ? '\nГлоссарий встречи:\n' + g : '');
+  return 'Ты стенографистка. Тебе приходит кусок записи живой встречи: несколько человек в комнате, телефон лежит на столе. ' +
+    'Речь смешанная: в основном разговорный иврит, но часть людей говорит по-русски, а в иврите много английских слов и терминов; целые фразы могут быть на русском или английском. ' +
+    'Запиши дословно ВСЁ, что слышно, все реплики подряд, ничего не пропуская и не сокращая, каждое слово на том языке, на котором его сказали: иврит ивритскими буквами, английский латиницей как есть, русский кириллицей. Не переводи. ' +
+    'Слова-паразиты (כאילו, יעני, נו) можно опустить. Неразборчивое место помечай (?) вместо слова. Никогда не придумывай слова, темы и названия, которых не слышно. ' +
+    'Пустую строку верни только если в записи нет речи вообще.' +
+    (topic() ? '\nО чём встреча: ' + topic() : '') + (g ? '\nСлова, имена и термины, которые могут звучать:\n' + g : '');
 }
+// Step 2: text -> Russian, with the conversation so far.
+function trPrompt() {
+  const g = glossary();
+  return 'Ты переводчик для русскоязычной сотрудницы, которая не знает иврита. Тебе приходят строки, распознанные с живой встречи: разговорный иврит вперемешку с английскими словами, иногда целые фразы по-русски или по-английски. ' +
+    'Переведи каждую строку на естественный разговорный русский, по смыслу, как сказал бы живой человек, без канцелярита. Иврит и английский переводи. То, что сказано по-русски, не переводи и не пересказывай: оставь как сказано, только убери слова-паразиты. ' +
+    'Слова-паразиты и повторы (כאילו, יעני, נו, אז, בעצם в роли паразита, like, you know) выкидывай. ' +
+    'IT-термины передавай так, как их говорят русские айтишники (тесты, автоматизация, агент, промпт, релиз, баг, пайплайн). Имена людей и названия продуктов не переводи. ' +
+    'Строки распознаны машиной и могут содержать ошибки распознавания: если слово явно не вписывается, выбери смысл, который подходит по контексту разговора, но не добавляй того, чего в строке нет. Место с (?) оставь как (?).' +
+    (topic() ? '\nО чём встреча: ' + topic() : '') + (g ? '\nГлоссарий встречи:\n' + g : '');
+}
+function sysPrompt() { return trPrompt(); }
 function context(overlap) {
   const ov = overlap ? 'В записи на стыках может повторяться около секунды звука (начало куска повторяет конец предыдущего). Повторённые слова записывай один раз, а уже записанные в последней реплике ниже не повторяй.\n' : '';
   const last = entries.filter(e => !e.sum && e.he).slice(-3);
-  return ov + (last.length ? 'Предыдущие реплики (только для связности, их не переводи):\n' + last.map(e => e.he + ' → ' + e.ru).join('\n') + '\n\nПереведи новый кусок записи.' : 'Переведи кусок записи.');
+  return ov + (last.length ? 'Последние записанные реплики (только чтобы понимать, о чём речь; их не повторяй):\n' + last.map(e => e.he).join('\n') + '\n\nЗапиши новый кусок.' : 'Запиши кусок.');
 }
+const ASR = { sys: asrPrompt, schema: { type: 'OBJECT', properties: { he: { type: 'STRING' } }, required: ['he'] }, hint: '\nОтвет строго JSON-объектом: {"he": "дословная запись"}' };
+const TR = { sys: trPrompt, schema: { type: 'OBJECT', properties: { ru: { type: 'ARRAY', items: { type: 'STRING' } } }, required: ['ru'] }, hint: '\nОтвет строго JSON-объектом: {"ru": ["перевод строки 1", "перевод строки 2"]}, ровно по одному элементу на каждую присланную строку, в том же порядке.' };
 
 const usedToday = m => (usage.n[m] || 0);
 function bump(m) { if (usage.day !== today()) usage = { day: today(), n: {}, out: {} }; usage.n[m] = usedToday(m) + 1; ls.set('gm-usage', JSON.stringify(usage)); showUsage(); }
 function markOut(m) { usage.out[m] = 1; ls.set('gm-usage', JSON.stringify(usage)); }
-function nextModel() { return models.find(m => !usage.out[m] && !bad[m] && m !== model); }
+function nextModel(cur) { cur = cur || model; return models.find(m => !usage.out[m] && !bad[m] && m !== cur && okm[m]) || models.find(m => !usage.out[m] && !bad[m] && m !== cur); }
 
 // Request shape ladder. Models differ in what they accept; on "invalid argument"
 // drop optional settings one step at a time and remember what worked per model.
 // 0: JSON schema + no thinking, 1: JSON schema, 2: JSON mime only, 3: plain text.
-let shape = {}; try { shape = JSON.parse(ls.get('gm-shape') || '{}'); } catch (_) {}
-let bad = {}; try { bad = JSON.parse(ls.get('gm-bad') || '{}'); } catch (_) {}
+
 function errText(j, status) {
   const e = j && j.error || {};
   const extra = (e.details || []).flatMap(d => (d.fieldViolations || []).map(v => (v.field ? v.field + ': ' : '') + (v.description || ''))).filter(Boolean);
   return (e.message || ('HTTP ' + status)) + (extra.length ? ' (' + extra.join('; ') + ')' : '');
 }
-async function callGemini(m, parts, json, signal) {
+async function callGemini(m, parts, json, signal) { // json: false, or a spec {sys, schema, hint}
   let lv = json ? (shape[m] || 0) : 3, lastErr = null;
   for (; lv <= 3; lv++) {
     const gc = { temperature: 0.2 };
-    if (json && lv <= 1) gc.responseSchema = { type: 'OBJECT', properties: { he: { type: 'STRING' }, ru: { type: 'STRING' } }, required: ['he', 'ru'] };
+    if (json && lv <= 1) gc.responseSchema = json.schema;
     if (json && lv <= 2) gc.responseMimeType = 'application/json';
     if (lv === 0) gc.thinkingConfig = { thinkingBudget: 0 };
-    const body = { systemInstruction: { parts: [{ text: sysPrompt() + (json ? '\nОтвет строго JSON-объектом: {"he": "...", "ru": "..."}' : '') }] }, contents: [{ role: 'user', parts }], generationConfig: gc };
+    const body = { systemInstruction: { parts: [{ text: json ? json.sys() + json.hint : sysPrompt() }] }, contents: [{ role: 'user', parts }], generationConfig: gc };
     const r = await fetch(API + 'models/' + m + ':generateContent', { method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(body) });
     const j = await r.json().catch(() => ({}));
     bump(m);
@@ -323,52 +373,103 @@ async function callGemini(m, parts, json, signal) {
   lastErr.badModel = true; throw lastErr;
 }
 
-function parseOut(t) {
-  try { const o = JSON.parse(t); return { he: String(o.he || '').trim(), ru: String(o.ru || '').trim() }; } catch (_) {}
-  const m = t.match(/\{[\s\S]*\}/); if (m) try { const o = JSON.parse(m[0]); return { he: String(o.he || '').trim(), ru: String(o.ru || '').trim() }; } catch (_) {}
-  return { he: '', ru: t.trim() };
+function parseJson(t) {
+  try { return JSON.parse(t); } catch (_) {}
+  const m = String(t).match(/\{[\s\S]*\}/); if (m) try { return JSON.parse(m[0]); } catch (_) {}
+  return null;
+}
+function parseHe(t) { const o = parseJson(t); return String(o ? (o.he || '') : t).trim(); }
+function parseRu(t, n) {
+  const o = parseJson(t);
+  let a = o && Array.isArray(o.ru) ? o.ru : o && typeof o.ru === 'string' ? [o.ru] : null;
+  if (!a) { // plain text: "1. ...\n2. ..."
+    const lines = String(t).split('\n').map(x => x.trim()).filter(Boolean);
+    const num = lines.filter(x => /^\d+[.)]\s*/.test(x)).map(x => x.replace(/^\d+[.)]\s*/, ''));
+    a = num.length ? num : [lines.join(' ')];
+  }
+  a = a.map(x => String(x || '').trim());
+  if (a.length === n) return a;
+  if (a.length > n) return a.slice(0, n - 1).concat([a.slice(n - 1).join(' ')]);
+  return a.concat(Array(n - a.length).fill(''));
+}
+const parseOut = t => { const o = parseJson(t); return o ? { he: String(o.he || '').trim(), ru: String(o.ru || '').trim() } : { he: '', ru: String(t).trim() }; };
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let busy = false, nextAt = 0;
+// One request to Gemini with pacing, retries and model switching. Throws if it gives up.
+async function ask(parts, spec) {
+  const isT = spec === TR, get = () => isT ? tmodel : model;
+  const set = v => { if (isT) { tmodel = v; ls.set('gm-tmodel', v); } else { model = v; ls.set('gm-model', v); } fillModels(); };
+  const what = isT ? 'Перевод' : 'Распознавание';
+  let tries = 0;
+  while (tries < 4) {
+    tries++;
+    const wait = nextAt - Date.now(); if (wait > 0) await sleep(wait);
+    const ac = new AbortController(), to = setTimeout(() => ac.abort(), 30000);
+    try {
+      const t = await callGemini(get(), parts, spec, ac.signal);
+      nextAt = Date.now() + 4200; // stay under ~15 requests a minute
+      return t;
+    } catch (e) {
+      stat.err++; showStat();
+      if (e.status === 429) {
+        const alt = nextModel(get());
+        if (e.daily || tries >= 2) { markOut(get()); if (alt) { set(alt); say(what + ': у модели кончился дневной лимит, переключилась на ' + alt + '.', true); tries = 0; continue; } say('Бесплатный лимит на сегодня кончился у всех моделей. Он обнуляется в 10:00 по Израилю.', true); e.final = true; throw e; }
+        const d = Math.max(5, e.retry || 15); say('Google просит подождать ' + Math.round(d) + ' с (лимит в минуту).', true); await sleep(d * 1000);
+      } else if (e.name === 'AbortError') { say('Google долго не отвечает, пробую ещё раз…', true); }
+      else if (e.badModel) {
+        bad[get()] = 'err'; ls.set('gm-bad', JSON.stringify(bad));
+        const alt = nextModel(get());
+        if (alt) { say(what + ': модель ' + get() + ' не приняла запрос, пробую ' + alt + '.', true); set(alt); tries = 0; continue; }
+        say('Ни одна модель не приняла запрос: ' + e.message, true); throw e;
+      }
+      else if (e.status === 400 || e.status === 403 || e.status === 401) { say('Ошибка Gemini: ' + e.message, true); throw e; }
+      else { say('Сеть или Google сбоят (' + e.message + '), пробую ещё раз…', true); await sleep(2000); }
+    } finally { clearTimeout(to); }
+  }
+  throw new Error('Google не ответил');
 }
 
-let busy = false, nextAt = 0;
+// Step 1: audio -> words. Merges a backlog (max ~30 s) into one request.
+async function transcribeNext() {
+  const batch = [queue.shift()];
+  while (queue.length && batch.reduce((a, b) => a + b.length, 0) + queue[0].length < 44 + 16000 * 2 * 30) batch.push(queue.shift());
+  const wav = batch.length > 1 ? joinWavs(batch) : batch[0];
+  pending = 1; draw();
+  try {
+    const he = parseHe(await ask([{ text: context(batch.some(b => b.overlap)) }, { inline_data: { mime_type: 'audio/wav', data: b64(wav) } }], ASR));
+    stat.sent += batch.length;
+    if (he) { stat.words++; entries.push({ he, ru: '', wait: 1, t: Date.now() }); persist(); } else stat.empty++;
+    showStat();
+    if (running) say('Слушаю. Звук: ' + model + ', перевод: ' + tmodel + '.');
+  } catch (e) { if (e.final) queue.length = 0; }
+  pending = 0; draw();
+}
+
+// Step 2: words -> Russian, all waiting lines in one request, with the conversation before them.
+async function translateWaiting() {
+  const todo = entries.filter(e => e.wait).slice(0, 6);
+  if (!todo.length) return;
+  const first = entries.indexOf(todo[0]);
+  const prev = entries.slice(0, first).filter(e => !e.sum && e.he && e.ru && !e.wait).slice(-8);
+  const text = (prev.length ? 'Что говорили перед этим (для понимания, заново не переводи):\n' + prev.map(e => e.he + '\n→ ' + e.ru).join('\n') + '\n\n' : '') +
+    'Переведи ' + (todo.length > 1 ? 'эти строки (их ' + todo.length + ')' : 'эту строку') + ':\n' + todo.map((e, i) => (i + 1) + '. ' + e.he).join('\n');
+  draw();
+  try {
+    const ru = parseRu(await ask([{ text }], TR), todo.length);
+    todo.forEach((e, i) => { e.ru = ru[i] || '(?)'; delete e.wait; });
+    stat.tr++;
+  } catch (e) { todo.forEach(x => { x.ru = 'перевод не пришёл: ' + e.message; delete x.wait; }); }
+  showStat(); persist(); draw();
+}
+
 async function pump() {
-  if (busy || !queue.length) return;
+  if (busy) return;
   busy = true;
   try {
-    while (queue.length) {
-      const wait = nextAt - Date.now(); if (wait > 0) await new Promise(r => setTimeout(r, wait));
-      // backlog: merge what piled up (max ~30 s) into one request
-      let batch = [queue.shift()];
-      while (queue.length && batch.reduce((a, b) => a + b.length, 0) + queue[0].length < 44 + 16000 * 2 * 30) batch.push(queue.shift());
-      const wav = batch.length > 1 ? joinWavs(batch) : batch[0];
-      pending = 1; draw();
-      const parts = [{ text: context(batch.some(b => b.overlap)) }, { inline_data: { mime_type: 'audio/wav', data: b64(wav) } }];
-      let done = false, tries = 0;
-      while (!done && tries < 4) {
-        tries++;
-        const ac = new AbortController(), to = setTimeout(() => ac.abort(), 30000);
-        try {
-          const out = parseOut(await callGemini(model, parts, true, ac.signal));
-          stat.sent += batch.length; if (out.ru) { stat.words++; entries.push({ he: out.he, ru: out.ru, t: Date.now() }); persist(); } else stat.empty++; showStat();
-          done = true; nextAt = Date.now() + 4200; // stay under ~15 requests a minute
-          if (running) say('Слушаю. Модель: ' + model + '.');
-        } catch (e) {
-          stat.err++; showStat();
-          if (e.status === 429) {
-            const alt = nextModel();
-            if (e.daily || tries >= 2) { markOut(model); if (alt) { model = alt; ls.set('gm-model', model); fillModels(); say('Дневной лимит этой модели кончился, переключилась на ' + model + '.', true); continue; } say('Бесплатный лимит на сегодня кончился у всех моделей. Он обнуляется в 10:00 по Израилю.', true); done = true; break; }
-            const d = Math.max(5, e.retry || 15); say('Google просит подождать ' + Math.round(d) + ' с (лимит в минуту).', true); await new Promise(r => setTimeout(r, d * 1000));
-          } else if (e.name === 'AbortError') { say('Google долго не отвечает, пробую ещё раз…', true); }
-          else if (e.badModel) {
-            bad[model] = 1; ls.set('gm-bad', JSON.stringify(bad));
-            const alt = nextModel();
-            if (alt) { say('Модель ' + model + ' не приняла запрос, пробую ' + alt + '.', true); model = alt; ls.set('gm-model', model); fillModels(); tries = 0; continue; }
-            say('Ни одна модель не приняла запрос: ' + e.message, true); done = true;
-          }
-          else if (e.status === 400 || e.status === 403 || e.status === 401) { say('Ошибка Gemini: ' + e.message, true); done = true; }
-          else { say('Сеть или Google сбоят (' + e.message + '), пробую ещё раз…', true); await new Promise(r => setTimeout(r, 2000)); }
-        } finally { clearTimeout(to); }
-      }
-      pending = 0; draw();
+    while (queue.length || entries.some(e => e.wait)) {
+      if (queue.length) await transcribeNext();
+      if (entries.some(e => e.wait)) await translateWaiting();
     }
   } finally { busy = false; pending = 0; draw(); }
 }
@@ -477,13 +578,13 @@ function downsample16(f, from) {
 
 /* ---------- buttons ---------- */
 $('#sum').onclick = async () => {
-  const lines = entries.filter(e => !e.sum).map(e => e.ru);
+  const lines = entries.filter(e => !e.sum && !e.wait && e.ru).map(e => e.ru);
   if (lines.length < 3) { say('Пока мало текста для итога.', true); return; }
   if (!key || !models.length) { say('Нужен ключ Gemini.', true); return; }
   say('Делаю итог…');
   const prompt = 'Вот перевод встречи на русский, реплика за репликой:\n\n' + lines.join('\n') +
     '\n\nСделай короткий итог по-русски: 1) о чём говорили, 2) что решили, 3) кто что должен сделать и к какому сроку, 4) что спрашивали лично меня или ждут от меня, если было. Только по тексту, ничего не выдумывай. Без воды.';
-  try { const t = await callGemini(model, [{ text: prompt }], false); entries.push({ ru: t.trim(), sum: 1, t: Date.now() }); persist(); draw(); say('Итог готов.'); logEl.scrollTop = logEl.scrollHeight; }
+  try { const t = await callGemini(tmodel || model, [{ text: prompt }], false); entries.push({ ru: t.trim(), sum: 1, t: Date.now() }); persist(); draw(); say('Итог готов.'); logEl.scrollTop = logEl.scrollHeight; }
   catch (e) { say('Итог не получился: ' + e.message, true); }
 };
 let player = null;
@@ -505,7 +606,7 @@ $('#clr').onclick = () => {
 };
 if (key) say('Готово. Нажми «Слушать».');
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
-window.__t = { stat, liveSetup, liveFrame, get ws() { return ws; }, setMode(v) { $('#mode').value = v; }, start, stopUi, rankModels, encodeWav, joinWavs, downsample, parseOut, onFrame, cut, queue, pump, get entries() { return entries; }, get model() { return model; }, set model(v) { model = v; }, set key(v) { key = v; }, set models(v) { models = v; }, usage: () => usage, get bad() { return bad; }, setRunning(v) { running = v; }, setRate(v) { rate = v; } };
+window.__t = { stat, parseHe, parseRu, ASR, TR, asrPrompt, trPrompt, translateWaiting, liveSetup, liveFrame, get ws() { return ws; }, setMode(v) { $('#mode').value = v; }, start, stopUi, rankModels, encodeWav, joinWavs, downsample, parseOut, onFrame, cut, queue, pump, get entries() { return entries; }, get model() { return model; }, set model(v) { model = v; }, get tmodel() { return tmodel; }, set tmodel(v) { tmodel = v; }, get okm() { return okm; }, probeModels, fillModels, set key(v) { key = v; }, set models(v) { models = v; }, usage: () => usage, get bad() { return bad; }, setRunning(v) { running = v; }, setRate(v) { rate = v; } };
 }
 </script>
 </body>
