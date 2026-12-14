@@ -197,7 +197,7 @@ async function start() {
   proc.onaudioprocess = ev => { const f = new Float32Array(ev.inputBuffer.getChannelData(0)); if (mode() === 'live') liveFrame(f); else onFrame(f); };
   cur = []; curLen = 0; curSpeech = 0; silentRun = 0;
   startedAt = Date.now();
-  if (mode() === 'live') { liveFails = []; liveOpen(); return; }
+  if (mode() === 'live') { liveFails = []; liveCur = null; liveOpen(); return; }
   say('Слушаю. Положи телефон экраном вверх в центр стола и не блокируй экран.');
 }
 
@@ -386,6 +386,8 @@ const LIVE_MODEL = 'gemini-3.5-live-translate-preview';
 const mode = () => ($('#mode') && $('#mode').value) || 'live';
 $('#mode').value = ls.get('gm-mode') || 'live';
 $('#mode').onchange = () => ls.set('gm-mode', $('#mode').value);
+let liveLast = 0;
+setInterval(() => { if (liveCur && Date.now() - liveLast > 1800) liveBreak(); }, 500); // a pause also ends the paragraph
 let ws = null, wsReady = false, liveCur = null, liveFails = [], liveAlt = +(ls.get('gm-live-alt') || 1), drawT = 0, pcmBuf = [], pcmLen = 0;
 function liveSetup(alt) {
   const tr = { inputAudioTranscription: {}, outputAudioTranscription: {} };
@@ -431,8 +433,9 @@ function liveReconnect() { const w = ws; ws = null; wsReady = false; try { w && 
 function liveClose() { const w = ws; ws = null; wsReady = false; pcmBuf = []; pcmLen = 0; try { w && w.close(); } catch (_) {} liveBreak(); }
 function liveAdd(k, t) {
   if (!liveCur) { liveCur = { he: '', ru: '', t: Date.now() }; entries.push(liveCur); }
-  liveCur[k] += t;
-  if (k === 'ru' && liveCur.ru.length > 320 && /[.!?…]\s*$/.test(liveCur.ru)) liveBreak();
+  liveCur[k] += t; liveLast = Date.now();
+  // Live Translate rarely sends turnComplete, so start a new paragraph on sentence ends and when one grows too long
+  if (k === 'ru' && ((liveCur.ru.length > 160 && /[.!?…]\s*$/.test(liveCur.ru)) || (liveCur.ru.length > 280 && /[,;:]\s*$/.test(liveCur.ru)) || liveCur.ru.length > 400)) liveBreak();
   if (!drawT) drawT = setTimeout(() => { drawT = 0; draw(); }, 150);
 }
 function liveBreak() {
