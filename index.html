@@ -78,7 +78,6 @@ let entries = []; try { entries = JSON.parse(ls.get('gm-log') || '[]'); } catch 
 let fs = +ls.get('gm-fs') || 28;
 let models = []; try { models = JSON.parse(ls.get('gm-models') || '[]'); } catch (_) {}
 let model = ls.get('gm-model') || '';
-let noThink = {}; try { noThink = JSON.parse(ls.get('gm-nothink') || '{}'); } catch (_) {}
 const today = () => new Date(Date.now() - 8 * 3600e3).toISOString().slice(0, 10); // Google's quota day is Pacific time
 let usage = {}; try { usage = JSON.parse(ls.get('gm-usage') || '{}'); } catch (_) {}
 if (usage.day !== today()) usage = { day: today(), n: {}, out: {} };
@@ -122,7 +121,7 @@ async function loadModels() {
 $('#savek').onclick = async () => {
   key = $('#key').value.trim(); ls.set('gm-key', key);
   if (!key) { say('Ключ пустой.', true); return; }
-  say('Проверяю ключ…');
+  say('Проверяю ключ…'); bad = {}; shape = {}; ls.set('gm-bad', '{}'); ls.set('gm-shape', '{}');
   try { await loadModels(); say('Ключ работает. Модель: ' + model + '. Можно слушать.'); $('#set').open = false; }
   catch (e) { say('Ключ не подошёл: ' + e.message, true); }
 };
@@ -248,33 +247,41 @@ function context() {
 const usedToday = m => (usage.n[m] || 0);
 function bump(m) { if (usage.day !== today()) usage = { day: today(), n: {}, out: {} }; usage.n[m] = usedToday(m) + 1; ls.set('gm-usage', JSON.stringify(usage)); showUsage(); }
 function markOut(m) { usage.out[m] = 1; ls.set('gm-usage', JSON.stringify(usage)); }
-function nextModel() { return models.find(m => !usage.out[m] && m !== model); }
+function nextModel() { return models.find(m => !usage.out[m] && !bad[m] && m !== model); }
 
+// Request shape ladder. Models differ in what they accept; on "invalid argument"
+// drop optional settings one step at a time and remember what worked per model.
+// 0: JSON schema + no thinking, 1: JSON schema, 2: JSON mime only, 3: plain text.
+let shape = {}; try { shape = JSON.parse(ls.get('gm-shape') || '{}'); } catch (_) {}
+let bad = {}; try { bad = JSON.parse(ls.get('gm-bad') || '{}'); } catch (_) {}
+function errText(j, status) {
+  const e = j && j.error || {};
+  const extra = (e.details || []).flatMap(d => (d.fieldViolations || []).map(v => (v.field ? v.field + ': ' : '') + (v.description || ''))).filter(Boolean);
+  return (e.message || ('HTTP ' + status)) + (extra.length ? ' (' + extra.join('; ') + ')' : '');
+}
 async function callGemini(m, parts, json, signal) {
-  const body = {
-    systemInstruction: { parts: [{ text: sysPrompt() }] },
-    contents: [{ role: 'user', parts }],
-    generationConfig: { temperature: 0.2 }
-  };
-  if (json) {
-    body.generationConfig.responseMimeType = 'application/json';
-    body.generationConfig.responseSchema = { type: 'OBJECT', properties: { he: { type: 'STRING' }, ru: { type: 'STRING' } }, required: ['he', 'ru'] };
-  }
-  if (!noThink[m]) body.generationConfig.thinkingConfig = { thinkingBudget: 0 };
-  const r = await fetch(API + 'models/' + m + ':generateContent', { method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(body) });
-  const j = await r.json().catch(() => ({}));
-  bump(m);
-  if (!r.ok) {
-    const msg = (j.error && j.error.message) || ('HTTP ' + r.status);
-    if (r.status === 400 && /thinking/i.test(msg) && !noThink[m]) { noThink[m] = 1; ls.set('gm-nothink', JSON.stringify(noThink)); return callGemini(m, parts, json, signal); }
-    const err = new Error(msg); err.status = r.status;
+  let lv = json ? (shape[m] || 0) : 3, lastErr = null;
+  for (; lv <= 3; lv++) {
+    const gc = { temperature: 0.2 };
+    if (json && lv <= 1) gc.responseSchema = { type: 'OBJECT', properties: { he: { type: 'STRING' }, ru: { type: 'STRING' } }, required: ['he', 'ru'] };
+    if (json && lv <= 2) gc.responseMimeType = 'application/json';
+    if (lv === 0) gc.thinkingConfig = { thinkingBudget: 0 };
+    const body = { systemInstruction: { parts: [{ text: sysPrompt() + (json ? '\nОтвет строго JSON-объектом: {"he": "...", "ru": "..."}' : '') }] }, contents: [{ role: 'user', parts }], generationConfig: gc };
+    const r = await fetch(API + 'models/' + m + ':generateContent', { method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(body) });
+    const j = await r.json().catch(() => ({}));
+    bump(m);
+    if (r.ok) {
+      if (json && shape[m] !== lv) { shape[m] = lv; ls.set('gm-shape', JSON.stringify(shape)); }
+      const c = j.candidates && j.candidates[0];
+      return c && c.content && (c.content.parts || []).map(p => p.thought ? '' : (p.text || '')).join('') || '';
+    }
+    const err = new Error(errText(j, r.status)); err.status = r.status;
     const ri = ((j.error && j.error.details) || []).find(d => d.retryDelay); if (ri) err.retry = parseFloat(ri.retryDelay) || 0;
     err.daily = /per ?day|PerDay|daily/i.test(JSON.stringify(j.error || ''));
-    throw err;
+    if (r.status !== 400 || /api key/i.test(err.message)) throw err;
+    lastErr = err; // 400: try a simpler request shape
   }
-  const c = j.candidates && j.candidates[0];
-  const t = c && c.content && (c.content.parts || []).map(p => p.text || '').join('') || '';
-  return t;
+  lastErr.badModel = true; throw lastErr;
 }
 
 function parseOut(t) {
@@ -311,6 +318,12 @@ async function pump() {
             if (e.daily || tries >= 2) { markOut(model); if (alt) { model = alt; ls.set('gm-model', model); fillModels(); say('Дневной лимит этой модели кончился, переключилась на ' + model + '.', true); continue; } say('Бесплатный лимит на сегодня кончился у всех моделей. Он обнуляется в 10:00 по Израилю.', true); done = true; break; }
             const d = Math.max(5, e.retry || 15); say('Google просит подождать ' + Math.round(d) + ' с (лимит в минуту).', true); await new Promise(r => setTimeout(r, d * 1000));
           } else if (e.name === 'AbortError') { say('Google долго не отвечает, пробую ещё раз…', true); }
+          else if (e.badModel) {
+            bad[model] = 1; ls.set('gm-bad', JSON.stringify(bad));
+            const alt = nextModel();
+            if (alt) { say('Модель ' + model + ' не приняла запрос, пробую ' + alt + '.', true); model = alt; ls.set('gm-model', model); fillModels(); tries = 0; continue; }
+            say('Ни одна модель не приняла запрос: ' + e.message, true); done = true;
+          }
           else if (e.status === 400 || e.status === 403 || e.status === 401) { say('Ошибка Gemini: ' + e.message, true); done = true; }
           else { say('Сеть или Google сбоят (' + e.message + '), пробую ещё раз…', true); await new Promise(r => setTimeout(r, 2000)); }
         } finally { clearTimeout(to); }
