@@ -50,6 +50,7 @@ details{font-size:15px}
   <div class="row">
     <button id="sum">Итог встречи</button>
     <button id="copy">Копировать</button>
+    <button id="play" disabled>Прослушать последний кусок</button>
     <button id="clr">Новая встреча</button>
   </div>
   <details id="set">
@@ -58,7 +59,7 @@ details{font-size:15px}
       <div class="row"><input id="key" type="password" placeholder="Ключ Gemini (AIza…)" autocomplete="off"><button id="savek">Сохранить и проверить</button></div>
       <label><small>Модель</small><select id="model"></select></label>
       <label><small>Режим перевода</small>
-        <select id="mode"><option value="live" selected>Синхронный: Gemini Live Translate (потоком)</option><option value="chunks">Кусками: обычная модель Gemini</option></select></label>
+        <select id="mode"><option value="chunks" selected>Кусками: обычная модель Gemini</option><option value="live">Потоком: Gemini Live Translate (переводит через английский)</option></select></label>
       <label><small>Задержка: длиннее кусок = точнее и меньше запросов, короче = быстрее</small>
         <select id="chunk"><option value="5">Быстро (≈5–10 с)</option><option value="8" selected>Обычно (≈8–14 с)</option><option value="12">Экономно (≈12–20 с)</option></select></label>
       <label><small>Слова, имена и термины встречи (по одному в строке, можно «иврит = русский»)</small><textarea id="gl" dir="auto"></textarea></label>
@@ -176,6 +177,9 @@ draw();
 let ctx = null, src = null, proc = null, stream = null, lock = null, running = false, startedAt = 0;
 let cur = [], curLen = 0, curSpeech = 0, silentRun = 0, noise = 0.004, rate = 48000;
 const queue = [];
+let lastWav = null, overlapPrev = false, overlapNext = false;
+const stat = { sent: 0, words: 0, empty: 0, skip: 0, err: 0 };
+function showStat() { const u = $('#usage'); if (u && running) u.textContent = 'Кусков: отправлено ' + stat.sent + ', с текстом ' + stat.words + ', пустых ' + stat.empty + ', тишина ' + stat.skip + ', ошибок ' + stat.err; }
 
 function rms(f) { let s = 0; for (let i = 0; i < f.length; i++) s += f[i] * f[i]; return Math.sqrt(s / f.length); }
 
@@ -195,7 +199,7 @@ async function start() {
   const mute = ctx.createGain(); mute.gain.value = 0;
   src.connect(proc); proc.connect(mute); mute.connect(ctx.destination);
   proc.onaudioprocess = ev => { const f = new Float32Array(ev.inputBuffer.getChannelData(0)); if (mode() === 'live') liveFrame(f); else onFrame(f); };
-  cur = []; curLen = 0; curSpeech = 0; silentRun = 0;
+  cur = []; curLen = 0; curSpeech = 0; silentRun = 0; Object.keys(stat).forEach(k => stat[k] = 0);
   startedAt = Date.now();
   if (mode() === 'live') { liveFails = []; liveCur = null; liveOpen(); return; }
   say('Слушаю. Положи телефон экраном вверх в центр стола и не блокируй экран.');
@@ -205,21 +209,27 @@ function onFrame(f) {
   const r = rms(f), dur = f.length / rate;
   // adaptive noise floor: drops fast, rises slowly
   noise = r < noise ? r : noise + (r - noise) * 0.002;
-  const speech = r > Math.max(noise * 2.2, 0.002);
+  const speech = r > Math.max(noise * 1.6, 0.0012);
   lvl.style.width = Math.min(100, r * 400) + '%';
   cur.push(f); curLen += dur;
   if (speech) { curSpeech += dur; silentRun = 0; } else silentRun += dur;
   const min = +($('#chunk').value || 8), max = min * 1.8;
-  if ((curLen >= min && silentRun >= 0.45) || curLen >= max) cut();
+  if (curLen >= min && silentRun >= 0.45) cut();
+  else if (curLen >= max) cut(true); // no pause came: cut mid-speech, keep ~1 s overlap so no word is lost
   // long pure silence: drop it, keep a short tail
   else if (curSpeech === 0 && curLen > 3) { cur = cur.slice(-3); curLen = cur.reduce((a, b) => a + b.length, 0) / rate; }
 }
 
-function cut() {
+function cut(forced) {
   const frames = cur, speech = curSpeech;
-  cur = []; curLen = 0; curSpeech = 0; silentRun = 0;
-  if (speech < 0.7) return; // nothing worth sending: saves quota
-  queue.push(encodeWav(downsample(frames, rate, 16000), 16000));
+  const keep = forced ? Math.max(1, Math.round(rate / 4096)) : 0; // ~1 s
+  cur = keep ? frames.slice(-keep) : []; curLen = cur.reduce((a, b) => a + b.length, 0) / rate; curSpeech = keep ? curLen : 0; silentRun = 0;
+  overlapNext = !!keep;
+  if (speech < 0.5) { stat.skip++; showStat(); return; } // nothing worth sending: saves quota
+  const wav = encodeWav(downsample(frames, rate, 16000), 16000);
+  wav.overlap = overlapPrev; overlapPrev = overlapNext;
+  lastWav = wav; $('#play').disabled = false;
+  queue.push(wav);
   pump();
 }
 
@@ -233,7 +243,7 @@ function downsample(frames, from, to) {
     let s = 0; for (let j = a; j < b; j++) s += all[j];
     out[i] = s / Math.max(1, b - a); const p = Math.abs(out[i]); if (p > peak) peak = p;
   }
-  const g = peak > 0 ? Math.min(12, 0.9 / peak) : 1; // far voices are quiet: normalize
+  const g = peak > 0 ? Math.min(4, 0.9 / peak) : 1; // normalize quiet speech, but not so much that noise turns into 'words'
   for (let i = 0; i < len; i++) out[i] *= g;
   return out;
 }
@@ -262,13 +272,15 @@ function sysPrompt() {
   const g = glossary();
   return 'Ты синхронный переводчик для русскоязычной сотрудницы, которая не знает иврита. Тебе приходит кусок записи живой встречи (несколько человек в комнате, телефон на столе). ' +
     'Задача: 1) he: точно распознай сказанное на иврите (английские слова оставь как есть); 2) ru: переведи на естественный разговорный русский, по смыслу, без канцелярита. ' +
-    'Не добавляй того, чего не было сказано. Если реплика оборвана на краю куска, переведи то, что слышно. Если речи не разобрать или это шум, верни пустые строки. ' +
+    'he: запиши дословно ВСЁ, что слышно, все реплики подряд, ничего не пропуская и не сокращая; слова-паразиты (כאילו, יעני, נו) можно опустить. Неразборчивое место помечай (?) вместо слова. Никогда не придумывай слова, темы и названия, которых не слышно. Пустые строки верни только если в записи нет речи вообще. ' +
+    'ru: переведи всё, что записано в he, целиком. ' +
     'Если говорят по-английски или по-русски, всё равно дай перевод на русский. Имена людей и названия продуктов не переводи.' +
     (g ? '\nГлоссарий встречи:\n' + g : '');
 }
-function context() {
+function context(overlap) {
+  const ov = overlap ? 'В записи на стыках может повторяться около секунды звука (начало куска повторяет конец предыдущего). Повторённые слова записывай один раз, а уже записанные в последней реплике ниже не повторяй.\n' : '';
   const last = entries.filter(e => !e.sum && e.he).slice(-3);
-  return last.length ? 'Предыдущие реплики (только для связности, их не переводи):\n' + last.map(e => e.he + ' → ' + e.ru).join('\n') + '\n\nПереведи новый кусок записи.' : 'Переведи кусок записи.';
+  return ov + (last.length ? 'Предыдущие реплики (только для связности, их не переводи):\n' + last.map(e => e.he + ' → ' + e.ru).join('\n') + '\n\nПереведи новый кусок записи.' : 'Переведи кусок записи.');
 }
 
 const usedToday = m => (usage.n[m] || 0);
@@ -329,17 +341,18 @@ async function pump() {
       while (queue.length && batch.reduce((a, b) => a + b.length, 0) + queue[0].length < 44 + 16000 * 2 * 30) batch.push(queue.shift());
       const wav = batch.length > 1 ? joinWavs(batch) : batch[0];
       pending = 1; draw();
-      const parts = [{ text: context() }, { inline_data: { mime_type: 'audio/wav', data: b64(wav) } }];
+      const parts = [{ text: context(batch.some(b => b.overlap)) }, { inline_data: { mime_type: 'audio/wav', data: b64(wav) } }];
       let done = false, tries = 0;
       while (!done && tries < 4) {
         tries++;
         const ac = new AbortController(), to = setTimeout(() => ac.abort(), 30000);
         try {
           const out = parseOut(await callGemini(model, parts, true, ac.signal));
-          if (out.ru) { entries.push({ he: out.he, ru: out.ru, t: Date.now() }); persist(); }
+          stat.sent += batch.length; if (out.ru) { stat.words++; entries.push({ he: out.he, ru: out.ru, t: Date.now() }); persist(); } else stat.empty++; showStat();
           done = true; nextAt = Date.now() + 4200; // stay under ~15 requests a minute
           if (running) say('Слушаю. Модель: ' + model + '.');
         } catch (e) {
+          stat.err++; showStat();
           if (e.status === 429) {
             const alt = nextModel();
             if (e.daily || tries >= 2) { markOut(model); if (alt) { model = alt; ls.set('gm-model', model); fillModels(); say('Дневной лимит этой модели кончился, переключилась на ' + model + '.', true); continue; } say('Бесплатный лимит на сегодня кончился у всех моделей. Он обнуляется в 10:00 по Израилю.', true); done = true; break; }
@@ -383,8 +396,9 @@ document.addEventListener('visibilitychange', () => {
 // Docs: ai.google.dev/gemini-api/docs/live-api/live-translate. Audio in: 16-bit PCM 16 kHz mono, ~100 ms chunks.
 // Text out: serverContent.inputTranscription (Hebrew) and serverContent.outputTranscription (Russian).
 const LIVE_MODEL = 'gemini-3.5-live-translate-preview';
-const mode = () => ($('#mode') && $('#mode').value) || 'live';
-$('#mode').value = ls.get('gm-mode') || 'live';
+const mode = () => ($('#mode') && $('#mode').value) || 'chunks';
+if (ls.get('gm-mode-v') !== '2') { ls.set('gm-mode', 'chunks'); ls.set('gm-mode-v', '2'); }
+$('#mode').value = ls.get('gm-mode') || 'chunks';
 $('#mode').onchange = () => ls.set('gm-mode', $('#mode').value);
 let liveLast = 0;
 setInterval(() => { if (liveCur && Date.now() - liveLast > 1800) liveBreak(); }, 500); // a pause also ends the paragraph
@@ -472,6 +486,13 @@ $('#sum').onclick = async () => {
   try { const t = await callGemini(model, [{ text: prompt }], false); entries.push({ ru: t.trim(), sum: 1, t: Date.now() }); persist(); draw(); say('Итог готов.'); logEl.scrollTop = logEl.scrollHeight; }
   catch (e) { say('Итог не получился: ' + e.message, true); }
 };
+let player = null;
+$('#play').onclick = () => {
+  if (!lastWav) return;
+  try { if (player) { player.pause(); URL.revokeObjectURL(player.src); } } catch (_) {}
+  player = new Audio(URL.createObjectURL(new Blob([lastWav], { type: 'audio/wav' })));
+  player.play().then(() => say('Играет последний кусок, ' + Math.round((lastWav.length - 44) / 32000) + ' с.'), e => say('Не играет: ' + e.message, true));
+};
 $('#copy').onclick = () => {
   const t = entries.map(e => e.sum ? '\n=== Итог ===\n' + e.ru : e.ru + (e.he ? '\n   (' + e.he + ')' : '')).join('\n');
   if (navigator.clipboard) navigator.clipboard.writeText(t).then(() => say('Скопировано.'), () => say('Не скопировалось.', true)); else say('Копирование тут не работает.', true);
@@ -484,7 +505,7 @@ $('#clr').onclick = () => {
 };
 if (key) say('Готово. Нажми «Слушать».');
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
-window.__t = { liveSetup, liveFrame, get ws() { return ws; }, setMode(v) { $('#mode').value = v; }, start, stopUi, rankModels, encodeWav, joinWavs, downsample, parseOut, onFrame, cut, queue, pump, get entries() { return entries; }, get model() { return model; }, set model(v) { model = v; }, set key(v) { key = v; }, set models(v) { models = v; }, usage: () => usage, get bad() { return bad; }, setRunning(v) { running = v; }, setRate(v) { rate = v; } };
+window.__t = { stat, liveSetup, liveFrame, get ws() { return ws; }, setMode(v) { $('#mode').value = v; }, start, stopUi, rankModels, encodeWav, joinWavs, downsample, parseOut, onFrame, cut, queue, pump, get entries() { return entries; }, get model() { return model; }, set model(v) { model = v; }, set key(v) { key = v; }, set models(v) { models = v; }, usage: () => usage, get bad() { return bad; }, setRunning(v) { running = v; }, setRate(v) { rate = v; } };
 }
 </script>
 </body>
