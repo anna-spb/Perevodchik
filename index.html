@@ -93,14 +93,19 @@ $('#fsm').onclick = () => { fs = Math.max(16, fs - 3); applyFs(); };
 $('#fsp').onclick = () => { fs = Math.min(56, fs + 3); applyFs(); };
 
 /* ---------- models ---------- */
+const verOf = n => { const m = n.match(/gemini-(\d+)(?:\.(\d+))?/); return m ? (+m[1]) * 100 + (+(m[2] || 0)) : 0; };
+// Quality first: newest full Flash (fast and free), then Pro and other big models, then Lite.
+// When a model's daily limit ends, the app moves down this list by itself.
+const tier = n => /lite/.test(n) ? 2 : /flash/.test(n) ? 0 : 1;
+function sortNames(names) { return names.slice().sort((a, b) => (tier(a) - tier(b)) || (verOf(b) - verOf(a)) || (/preview/.test(a) - /preview/.test(b)) || a.length - b.length); }
 function rankModels(list) {
   const ok = list.filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
     .map(m => String(m.name || '').replace(/^models\//, ''))
-    .filter(n => /^gemini-/.test(n) && /flash/.test(n) && !/(tts|image|live|audio|embed|thinking|exp|robotics|computer|native)/.test(n));
-  const ver = n => { const m = n.match(/gemini-(\d+)(?:\.(\d+))?/); return m ? (+m[1]) * 100 + (+(m[2] || 0)) : 0; };
-  // Lite first: largest free daily quota. Newer first. Stable (non-preview) before preview.
-  return ok.sort((a, b) => (/lite/.test(b) - /lite/.test(a)) || (ver(b) - ver(a)) || (/preview/.test(a) - /preview/.test(b)) || a.length - b.length);
+    .filter(n => /^gemini-/.test(n) && !/(tts|image|live|audio|embed|thinking|exp|robotics|computer|native|nano|veo|imagen)/.test(n));
+  return sortNames(ok);
 }
+if (ls.get('gm-rank') !== '2' && models.length) { models = sortNames(models); model = models[0]; ls.set('gm-models', JSON.stringify(models)); ls.set('gm-model', model); }
+ls.set('gm-rank', '2');
 function fillModels() {
   const sel = $('#model'); sel.innerHTML = '';
   if (!models.length) { sel.innerHTML = '<option value="">сначала сохрани ключ</option>'; return; }
