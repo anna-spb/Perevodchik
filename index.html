@@ -57,6 +57,8 @@ details{font-size:15px}
     <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
       <div class="row"><input id="key" type="password" placeholder="Ключ Gemini (AIza…)" autocomplete="off"><button id="savek">Сохранить и проверить</button></div>
       <label><small>Модель</small><select id="model"></select></label>
+      <label><small>Режим перевода</small>
+        <select id="mode"><option value="live" selected>Синхронный: Gemini Live Translate (потоком)</option><option value="chunks">Кусками: обычная модель Gemini</option></select></label>
       <label><small>Задержка: длиннее кусок = точнее и меньше запросов, короче = быстрее</small>
         <select id="chunk"><option value="5">Быстро (≈5–10 с)</option><option value="8" selected>Обычно (≈8–14 с)</option><option value="12">Экономно (≈12–20 с)</option></select></label>
       <label><small>Слова, имена и термины встречи (по одному в строке, можно «иврит = русский»)</small><textarea id="gl" dir="auto"></textarea></label>
@@ -178,7 +180,7 @@ const queue = [];
 function rms(f) { let s = 0; for (let i = 0; i < f.length; i++) s += f[i] * f[i]; return Math.sqrt(s / f.length); }
 
 async function start() {
-  if (!key || !models.length) { $('#set').open = true; say('Сначала вставь ключ Gemini и нажми «Сохранить и проверить».', true); return; }
+  if (!key || (mode() === 'chunks' && !models.length)) { $('#set').open = true; say('Сначала вставь ключ Gemini и нажми «Сохранить и проверить».', true); return; }
   running = true; go.textContent = 'Стоп'; go.className = 'on';
   say('Включаю микрофон…');
   try {
@@ -192,9 +194,10 @@ async function start() {
   proc = ctx.createScriptProcessor(4096, 1, 1);
   const mute = ctx.createGain(); mute.gain.value = 0;
   src.connect(proc); proc.connect(mute); mute.connect(ctx.destination);
-  proc.onaudioprocess = ev => onFrame(new Float32Array(ev.inputBuffer.getChannelData(0)));
+  proc.onaudioprocess = ev => { const f = new Float32Array(ev.inputBuffer.getChannelData(0)); if (mode() === 'live') liveFrame(f); else onFrame(f); };
   cur = []; curLen = 0; curSpeech = 0; silentRun = 0;
   startedAt = Date.now();
+  if (mode() === 'live') { liveFails = []; liveOpen(); return; }
   say('Слушаю. Положи телефон экраном вверх в центр стола и не блокируй экран.');
 }
 
@@ -358,7 +361,7 @@ async function pump() {
 }
 
 function stopUi() {
-  running = false; go.textContent = 'Слушать'; go.className = 'main';
+  running = false; liveClose(); go.textContent = 'Слушать'; go.className = 'main';
   try { proc && proc.disconnect(); src && src.disconnect(); } catch (_) {}
   try { stream && stream.getTracks().forEach(t => t.stop()); } catch (_) {}
   try { ctx && ctx.close(); } catch (_) {}
@@ -374,6 +377,86 @@ document.addEventListener('visibilitychange', () => {
     if (ctx && ctx.state !== 'running') ctx.resume().catch(() => {});
   }
 });
+
+
+/* ---------- live mode: Gemini Live Translate over a WebSocket ---------- */
+// Docs: ai.google.dev/gemini-api/docs/live-api/live-translate. Audio in: 16-bit PCM 16 kHz mono, ~100 ms chunks.
+// Text out: serverContent.inputTranscription (Hebrew) and serverContent.outputTranscription (Russian).
+const LIVE_MODEL = 'gemini-3.5-live-translate-preview';
+const mode = () => ($('#mode') && $('#mode').value) || 'live';
+$('#mode').value = ls.get('gm-mode') || 'live';
+$('#mode').onchange = () => ls.set('gm-mode', $('#mode').value);
+let ws = null, wsReady = false, liveCur = null, liveFails = [], liveAlt = +(ls.get('gm-live-alt') || 1), drawT = 0, pcmBuf = [], pcmLen = 0;
+function liveSetup(alt) {
+  const tr = { inputAudioTranscription: {}, outputAudioTranscription: {} };
+  const gc = { responseModalities: ['AUDIO'], translationConfig: { targetLanguageCode: 'ru', echoTargetLanguage: true } };
+  // checked against the live server: transcription switches belong at setup level (the docs' generationConfig layout is refused)
+  return alt ? { setup: Object.assign({ model: 'models/' + LIVE_MODEL, generationConfig: gc }, tr) }
+             : { setup: { model: 'models/' + LIVE_MODEL, generationConfig: Object.assign(gc, tr) } };
+}
+function liveOpen() {
+  if (!running) return;
+  say('Подключаюсь к Live Translate…');
+  wsReady = false; let got = false;
+  const w = ws = new WebSocket('wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=' + encodeURIComponent(key));
+  w.onopen = () => w.send(JSON.stringify(liveSetup(liveAlt)));
+  w.onmessage = async ev => {
+    if (w !== ws) return;
+    const txt = typeof ev.data === 'string' ? ev.data : await (ev.data.text ? ev.data.text() : new Response(ev.data).text());
+    let m; try { m = JSON.parse(txt); } catch (_) { return; }
+    got = true;
+    if (m.setupComplete) { wsReady = true; liveFails = []; say('Слушаю (Live Translate). Положи телефон в центр стола и не блокируй экран.'); return; }
+    if (m.goAway) { liveReconnect(); return; }
+    const c = m.serverContent; if (!c) return;
+    if (c.inputTranscription && c.inputTranscription.text) liveAdd('he', c.inputTranscription.text);
+    if (c.outputTranscription && c.outputTranscription.text) liveAdd('ru', c.outputTranscription.text);
+    if (c.turnComplete || c.generationComplete) liveBreak();
+  };
+  w.onclose = ev => {
+    if (w !== ws) return;
+    ws = null; wsReady = false; liveBreak();
+    if (!running) return;
+    const why = (ev.reason || '').trim();
+    // a setup the server does not understand: try the other layout once
+    if (!got && /unknown name|invalid json|cannot find field|setup/i.test(why)) { liveAlt = liveAlt ? 0 : 1; ls.set('gm-live-alt', String(liveAlt)); }
+    if (/api key|permission|not found|not supported|billing/i.test(why)) { say('Live Translate: ' + why.replace(/\.$/, '') + '. Можно переключить режим на «Кусками» в настройках.', true); stopUi(); return; }
+    const now = Date.now(); liveFails = liveFails.filter(t => now - t < 30000); liveFails.push(now);
+    if (liveFails.length >= 4) { say('Live Translate не подключается' + (why ? ': ' + why : '') + '. Можно переключить режим на «Кусками» в настройках.', true); stopUi(); return; }
+    if (why && liveFails.length > 1) say('Переподключаюсь (' + why + ')…', true);
+    setTimeout(liveOpen, 600);
+  };
+  w.onerror = () => {};
+}
+function liveReconnect() { const w = ws; ws = null; wsReady = false; try { w && w.close(); } catch (_) {} liveBreak(); if (running) liveOpen(); }
+function liveClose() { const w = ws; ws = null; wsReady = false; pcmBuf = []; pcmLen = 0; try { w && w.close(); } catch (_) {} liveBreak(); }
+function liveAdd(k, t) {
+  if (!liveCur) { liveCur = { he: '', ru: '', t: Date.now() }; entries.push(liveCur); }
+  liveCur[k] += t;
+  if (k === 'ru' && liveCur.ru.length > 320 && /[.!?…]\s*$/.test(liveCur.ru)) liveBreak();
+  if (!drawT) drawT = setTimeout(() => { drawT = 0; draw(); }, 150);
+}
+function liveBreak() {
+  if (!liveCur) return;
+  liveCur.he = liveCur.he.trim(); liveCur.ru = liveCur.ru.trim();
+  if (!liveCur.ru && !liveCur.he) entries.splice(entries.indexOf(liveCur), 1);
+  liveCur = null; persist(); draw();
+}
+function liveFrame(f) {
+  lvl.style.width = Math.min(100, rms(f) * 400) + '%';
+  if (!ws || !wsReady || ws.readyState !== 1) return;
+  const d = downsample16(f, rate);
+  pcmBuf.push(d); pcmLen += d.length;
+  if (pcmLen < 1600) return; // ~100 ms
+  const pcm = new Int16Array(pcmLen); let o = 0;
+  for (const b of pcmBuf) { for (let i = 0; i < b.length; i++) { const v = Math.max(-1, Math.min(1, b[i])); pcm[o++] = v < 0 ? v * 0x8000 : v * 0x7fff; } }
+  pcmBuf = []; pcmLen = 0;
+  ws.send(JSON.stringify({ realtimeInput: { audio: { data: b64(new Uint8Array(pcm.buffer)), mimeType: 'audio/pcm;rate=16000' } } }));
+}
+function downsample16(f, from) {
+  const ratio = from / 16000, len = Math.floor(f.length / ratio), out = new Float32Array(len);
+  for (let i = 0; i < len; i++) { const a = Math.floor(i * ratio), b = Math.min(f.length, Math.floor((i + 1) * ratio)); let s = 0; for (let j = a; j < b; j++) s += f[j]; out[i] = s / Math.max(1, b - a); }
+  return out;
+}
 
 /* ---------- buttons ---------- */
 $('#sum').onclick = async () => {
@@ -396,9 +479,9 @@ $('#clr').onclick = () => {
   b.dataset.a = ''; b.textContent = 'Новая встреча';
   entries = []; persist(); draw(); say('Чисто.');
 };
-if (key && models.length) say('Готово. Нажми «Слушать».');
+if (key) say('Готово. Нажми «Слушать».');
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
-window.__t = { rankModels, encodeWav, joinWavs, downsample, parseOut, onFrame, cut, queue, pump, get entries() { return entries; }, get model() { return model; }, set model(v) { model = v; }, set key(v) { key = v; }, set models(v) { models = v; }, usage: () => usage, get bad() { return bad; }, setRunning(v) { running = v; }, setRate(v) { rate = v; } };
+window.__t = { liveSetup, liveFrame, get ws() { return ws; }, setMode(v) { $('#mode').value = v; }, start, stopUi, rankModels, encodeWav, joinWavs, downsample, parseOut, onFrame, cut, queue, pump, get entries() { return entries; }, get model() { return model; }, set model(v) { model = v; }, set key(v) { key = v; }, set models(v) { models = v; }, usage: () => usage, get bad() { return bad; }, setRunning(v) { running = v; }, setRate(v) { rate = v; } };
 }
 </script>
 </body>
