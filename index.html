@@ -93,19 +93,34 @@ $('#fsm').onclick = () => { fs = Math.max(16, fs - 3); applyFs(); };
 $('#fsp').onclick = () => { fs = Math.min(56, fs + 3); applyFs(); };
 
 /* ---------- models ---------- */
+// No model names are hardcoded: the list comes from the key itself (models.list).
+// Order: newest version first, Lite last, stable before preview. Then probeModels() asks the
+// top ones a one-word question and keeps the first that answers, so paid-only models are skipped.
 const verOf = n => { const m = n.match(/gemini-(\d+)(?:\.(\d+))?/); return m ? (+m[1]) * 100 + (+(m[2] || 0)) : 0; };
-// Quality first: newest full Flash (fast and free), then Pro and other big models, then Lite.
-// When a model's daily limit ends, the app moves down this list by itself.
-const tier = n => /lite/.test(n) ? 2 : /flash/.test(n) ? 0 : 1;
-function sortNames(names) { return names.slice().sort((a, b) => (tier(a) - tier(b)) || (verOf(b) - verOf(a)) || (/preview/.test(a) - /preview/.test(b)) || a.length - b.length); }
+const isLite = n => /lite/.test(n);
+function sortNames(names) { return names.slice().sort((a, b) => (isLite(a) - isLite(b)) || (verOf(b) - verOf(a)) || (/preview/.test(a) - /preview/.test(b)) || a.length - b.length || (a < b ? -1 : 1)); }
 function rankModels(list) {
   const ok = list.filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
     .map(m => String(m.name || '').replace(/^models\//, ''))
-    .filter(n => /^gemini-/.test(n) && !/(tts|image|live|audio|embed|thinking|exp|robotics|computer|native|nano|veo|imagen)/.test(n));
+    .filter(n => /^gemini-/.test(n) && !/(tts|image|live|audio|embed|thinking|exp|robotics|computer|native|nano|veo|imagen|translate|omni)/.test(n));
   return sortNames(ok);
 }
-if (ls.get('gm-rank') !== '2' && models.length) { models = sortNames(models); model = models[0]; ls.set('gm-models', JSON.stringify(models)); ls.set('gm-model', model); }
-ls.set('gm-rank', '2');
+async function probeModels() {
+  let tried = 0;
+  for (const m of models) {
+    if (usage.out[m] || bad[m]) continue;
+    if (++tried > 8) break;
+    try {
+      const r = await fetch(API + 'models/' + m + ':generateContent', { method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
+        body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'Ответь одним словом: да' }] }] }) });
+      if (r.ok) { model = m; ls.set('gm-model', model); fillModels(); return m; }
+      const t = await r.text().catch(() => '');
+      if (r.status === 429 && !/limit:\s*0\b/.test(t)) { usage.out[m] = 1; ls.set('gm-usage', JSON.stringify(usage)); } // free quota used up today
+      else { bad[m] = 1; ls.set('gm-bad', JSON.stringify(bad)); } // not free for this key, or not usable
+    } catch (_) {}
+  }
+  return null;
+}
 function fillModels() {
   const sel = $('#model'); sel.innerHTML = '';
   if (!models.length) { sel.innerHTML = '<option value="">сначала сохрани ключ</option>'; return; }
@@ -127,10 +142,14 @@ $('#savek').onclick = async () => {
   key = $('#key').value.trim(); ls.set('gm-key', key);
   if (!key) { say('Ключ пустой.', true); return; }
   say('Проверяю ключ…'); bad = {}; shape = {}; ls.set('gm-bad', '{}'); ls.set('gm-shape', '{}');
-  try { await loadModels(); say('Ключ работает. Модель: ' + model + '. Можно слушать.'); $('#set').open = false; }
+  try { await loadModels(); say('Ключ работает. Ищу лучшую бесплатную модель…'); const m = await probeModels();
+    if (m) { say('Ключ работает. Модель: ' + m + '. Можно слушать.'); $('#set').open = false; } else say('Ключ рабочий, но ни одна модель сейчас не ответила. Возможно, кончился дневной лимит.', true); }
   catch (e) { say('Ключ не подошёл: ' + e.message, true); }
 };
 fillModels();
+if (ls.get('gm-rank') !== '4' && key && models.length) { usage.out = {}; models = sortNames(models); ls.set('gm-models', JSON.stringify(models)); fillModels();
+  loadModels().catch(() => {}).then(probeModels).then(m => { if (m) say('Модель: ' + m + '. Можно слушать.'); }); }
+ls.set('gm-rank', '4');
 function showUsage() { const parts = Object.entries(usage.n).map(([m, n]) => m + ': ' + n); $('#usage').textContent = parts.length ? 'Запросов сегодня: ' + parts.join(', ') : ''; }
 showUsage();
 
@@ -379,7 +398,7 @@ $('#clr').onclick = () => {
 };
 if (key && models.length) say('Готово. Нажми «Слушать».');
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
-window.__t = { rankModels, encodeWav, joinWavs, downsample, parseOut, onFrame, cut, queue, pump, get entries() { return entries; }, get model() { return model; }, set model(v) { model = v; }, set key(v) { key = v; }, set models(v) { models = v; }, usage: () => usage, setRunning(v) { running = v; }, setRate(v) { rate = v; } };
+window.__t = { rankModels, encodeWav, joinWavs, downsample, parseOut, onFrame, cut, queue, pump, get entries() { return entries; }, get model() { return model; }, set model(v) { model = v; }, set key(v) { key = v; }, set models(v) { models = v; }, usage: () => usage, get bad() { return bad; }, setRunning(v) { running = v; }, setRate(v) { rate = v; } };
 }
 </script>
 </body>
