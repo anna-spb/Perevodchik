@@ -57,7 +57,7 @@ details{font-size:15px}
     <button id="clr">Новая встреча</button>
   </div>
   <details id="set">
-    <summary>Настройки</summary>
+    <summary>Настройки <span style="opacity:.55;font-size:.8em">· версия 14 дек, 16:10</span></summary>
     <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
       <div class="row"><input id="key" type="password" placeholder="Ключ Gemini (AIza…)" autocomplete="off"><button id="savek">Сохранить и проверить</button></div>
       <label><small>Модель, которая распознаёт звук</small><select id="model"></select></label>
@@ -87,6 +87,7 @@ const say = (t, bad) => { st.textContent = t; st.className = bad ? 'bad' : ''; }
 
 let key = ls.get('gm-key') || '';
 let entries = []; try { entries = JSON.parse(ls.get('gm-log') || '[]'); } catch (_) {}
+entries.forEach(e => { if (e.wait) { e.ru = '(перевод не пришёл в прошлый раз)'; delete e.wait; delete e.nextTry; } });
 let fs = +ls.get('gm-fs') || 28;
 let models = []; try { models = JSON.parse(ls.get('gm-models') || '[]'); } catch (_) {}
 let model = ls.get('gm-model') || '';
@@ -213,7 +214,7 @@ function draw() {
     if (e.he) { const h = document.createElement('div'); h.className = 'he'; h.lang = 'he'; h.textContent = e.he; d.append(h); }
     logEl.append(d);
   }
-  if (pending) { const p = document.createElement('div'); p.className = 'pend'; p.textContent = 'распознаю…'; logEl.append(p); }
+  if (pending) { const p = document.createElement('div'); p.className = 'pend'; p.textContent = running ? 'распознаю…' : 'дораспознаю то, что успело записаться до «Стоп»…'; logEl.append(p); }
   if (atBottom) logEl.scrollTop = logEl.scrollHeight;
 }
 draw();
@@ -233,7 +234,8 @@ function rms(f) { let s = 0; for (let i = 0; i < f.length; i++) s += f[i] * f[i]
 async function start() {
   if (!key || (mode() === 'chunks' && !models.length)) { $('#set').open = true; say('Сначала вставь ключ Gemini и нажми «Сохранить и проверить».', true); return; }
   running = true; go.textContent = 'Стоп'; go.className = 'on';
-  say('Включаю микрофон…');
+  for (const k in stat) stat[k] = k === 'lastErr' ? '' : 0; used.asr = used.tr = ''; showStat();
+  say('Включаю микрофон (версия 14 дек, 16:10)…');
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: false, noiseSuppression: $('#ns').checked, autoGainControl: true } });
   } catch (e) { say('Микрофон не дали: ' + (e && e.name || e) + '. Разреши микрофон для этого сайта в настройках Safari.', true); stopUi(); return; }
@@ -690,7 +692,7 @@ $('#clr').onclick = () => {
   entries = []; persist(); draw(); say('Чисто.');
 };
 if (key) say('Готово. Нажми «Слушать».');
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
 window.__t = { stat, used, nextAt, asrLoop, trLoop, ask, parseHe, parseRu, ASR, TR, asrPrompt, trPrompt, translateWaiting, liveSetup, liveFrame, get ws() { return ws; }, setMode(v) { $('#mode').value = v; }, start, stopUi, rankModels, encodeWav, joinWavs, downsample, parseOut, onFrame, cut, queue, pump, get entries() { return entries; }, get model() { return model; }, set model(v) { model = v; }, loadVad, vadReset, vadFrame, get vadChain() { return vadChain; }, VAD_P, VAD_MIN, busyUntil, usable, get tmodel() { return tmodel; }, set tmodel(v) { tmodel = v; }, get okm() { return okm; }, probeModels, fillModels, set key(v) { key = v; }, set models(v) { models = v; }, usage: () => usage, get bad() { return bad; }, setRunning(v) { running = v; }, setRate(v) { rate = v; } };
 }
 </script>
