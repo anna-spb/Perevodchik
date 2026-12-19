@@ -251,8 +251,8 @@ async function openPage(store, workerBehaviour) {
   assert.equal(crashStreak(E, t + 3600000), 0);
   const lab = await import('../offline/lab.mjs');
   const ids = lab.CANDIDATES.map(c => c.id);
-  assert.deepEqual(ids.slice(0, 6), ['ab-e2', 'ab-e', 'ab-a', 'ab-b', 'ab-c', 'ab-d']);
-  assert.ok(lab.CANDIDATES[0].read.progress && lab.CANDIDATES[0].pulseMs === 250 && lab.CANDIDATES[1].read.sync && !lab.CANDIDATES[2].read && lab.CANDIDATES[3].read && lab.CANDIDATES[4].quiet && lab.CANDIDATES[5].warm);
+  assert.deepEqual(ids.slice(0, 7), ['ab-b2', 'ab-e2', 'ab-e', 'ab-a', 'ab-b', 'ab-c', 'ab-d']);
+  assert.ok(lab.CANDIDATES[0].read.chunkMB === 4 && lab.CANDIDATES[0].read.progress && lab.CANDIDATES[1].read.progress && lab.CANDIDATES[1].pulseMs === 250 && lab.CANDIDATES[2].read.sync && !lab.CANDIDATES[3].read && lab.CANDIDATES[4].read && lab.CANDIDATES[5].quiet && lab.CANDIDATES[6].warm);
   const { sincePrevRun } = await import('../offline/journal.mjs');
   assert.equal(sincePrevRun([{ k: 'run', s: 'Запуск: X', t: 0 }, { k: 'note', s: 'n', t: 5000 }, { k: 'crash', s: 'c', t: 60000 }], 65000), 60);
   assert.equal(sincePrevRun([], 1), null);

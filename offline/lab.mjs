@@ -6,12 +6,14 @@ import { PHRASES, checkMeaning } from './phrases.mjs';
 import { hyPrompt, maxTokensFor, cleanOut } from './prompts.mjs';
 import { inventory, describe, cleanup, probeAccounting } from './storage.mjs';
 
-export const VERSION = '19 дек, 23:30';
+export const VERSION = '19 дек, 23:45';
 const J = createJournal(localStorage);
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 export const CANDIDATES = [
+  { id: 'ab-b2', variant: 'B2', kind: 'gguf', gpu: false, read: { chunkMB: 4, yieldMs: 0, progress: true }, pulseMs: 250, title: 'B2: Hy-MT3, чтение без мусора + точный замер', note: 'Нужно выбрать файл в рамке. Файл читается кусками по 4 МБ в один и тот же буфер (без горы выброшенных кусков в памяти), журнал как в E2.',
+    params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 1 } },
   { id: 'ab-e2', variant: 'E2', kind: 'gguf', gpu: false, read: { sync: true, progress: true }, pulseMs: 250, title: 'E2: Hy-MT3, как E + точный замер загрузки', note: 'Нужно выбрать файл в рамке. Ровно E, только журнал подробнее: пульс 4 раза в секунду и сколько файла прочитано, чтобы увидеть, где именно обрывается.',
     params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 1 } },
   { id: 'ab-e', variant: 'E', kind: 'gguf', gpu: false, read: { sync: true }, title: 'E: Hy-MT3, синхронное чтение файла', note: 'Нужно выбрать файл в рамке. Один поток, всё как в «Запасном», но файл читается синхронно прямо в воркере движка, без асинхронного переключения (Asyncify).',
@@ -206,7 +208,7 @@ async function runGguf(c, file) {
   // c.lab: копия движка с замером памяти WASM в журнале ('[heap] ...') и ограничением общей памяти потоков.
   globalThis.LAB_MAX_MB = c.maxMB || 4096;
   globalThis.LAB_READ = c.read || null;
-  if (c.read) note('Чтение файла', 'вариант ' + c.variant + ': ' + (c.read.sync ? 'синхронное чтение в воркере (FileReaderSync), без Asyncify' + (c.read.progress ? ', с замером' : '') : 'воркер сам читает файл кусками по ' + c.read.chunkMB + ' МБ в один буфер, пауза между кусками'));
+  if (c.read) note('Чтение файла', 'вариант ' + c.variant + ': ' + (c.read.sync ? 'синхронное чтение в воркере (FileReaderSync), без Asyncify' + (c.read.progress ? ', с замером' : '') : 'воркер сам читает файл кусками по ' + c.read.chunkMB + ' МБ в один буфер, пауза между кусками' + (c.read.progress ? ', с замером' : '')));
   if (c.warm) await warmUp(c.warm);
   const { Wllama } = await import(c.lab ? '../vendor/wllama-4.1.0/index-lab.js' : c.read ? '../vendor/wllama-4.1.0/index-read.js' : '../vendor/wllama-4.1.0/index.js');
   const base = new URL('../vendor/wllama-4.1.0/', import.meta.url).href;
