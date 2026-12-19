@@ -4,8 +4,9 @@
 import { createJournal, fmtMB, summarize, isNoise } from './journal.mjs';
 import { PHRASES, checkMeaning } from './phrases.mjs';
 import { hyPrompt, maxTokensFor, cleanOut } from './prompts.mjs';
+import { inventory, describe, cleanup } from './storage.mjs';
 
-export const VERSION = '19 дек, 22:05';
+export const VERSION = '19 дек, 22:30';
 const J = createJournal(localStorage);
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -254,50 +255,27 @@ async function saveToSite() {
   finally { busy = false; setButtons(false); renderJournal(); }
 }
 
-// Что лежит в памяти сайта. Кэши основного приложения (perevodchik-v4, vendor, распознавание иврита) не трогаем.
-const APP_CACHES = /^(perevodchik-v\d+|perevodchik-vendor-|perevodchik-ivrit-zipformer)/;
-async function storageReport() {
-  const rows = [];
-  try {
-    for (const name of await caches.keys()) {
-      const c = await caches.open(name); let sum = 0, n = 0, unknown = 0;
-      for (const req of await c.keys()) { const r = await c.match(req); n++; const len = +(r && (r.headers.get('content-length') || r.headers.get('x-len'))) || 0; if (len) sum += len; else unknown++; }
-      rows.push({ where: 'кэш', name, mb: Math.round(sum / 1048576), n, unknown, app: APP_CACHES.test(name) });
-    }
-  } catch (e) { rows.push({ where: 'кэш', name: 'ошибка: ' + e.message, mb: 0 }); }
-  try {
-    const { CacheManager } = await import('../vendor/wllama-4.1.0/index.js');
-    const cm = new CacheManager(); const hy = await cm.getNameFromURL(SITE_URL);
-    for (const e of await cm.list()) { if (/\.json$|__metadata__/.test(e.name || '')) continue; rows.push({ where: 'файлы движка', name: e.name === hy ? 'Hy-MT3 (сохранённая модель)' : (e.metadata && e.metadata.originalURL) || e.name, key: e.name, mb: Math.round((e.size || 0) / 1048576), hy: e.name === hy }); }
-  } catch (e) { rows.push({ where: 'файлы движка', name: 'ошибка: ' + e.message, mb: 0 }); }
-  return rows;
-}
+const storageEnv = () => ({ caches: globalThis.caches, storage: navigator.storage, localStorage: globalThis.localStorage, indexedDB: globalThis.indexedDB });
+async function hyKey() { try { const { CacheManager } = await import('../vendor/wllama-4.1.0/index.js'); return await new CacheManager().getNameFromURL(SITE_URL); } catch { return null; } }
 async function showStorage() {
-  const rows = await storageReport();
-  let est = ''; try { const e = await navigator.storage.estimate(); est = 'Всего занято: ' + Math.round(e.usage / 1048576) + ' МБ'; } catch {}
-  $('storage').textContent = [est, ...rows.map(r => '· ' + r.name + ' — ' + r.mb + ' МБ' + (r.unknown ? ' (+' + r.unknown + ' файлов без размера)' : '') + (r.app ? ' [нужно приложению]' : r.hy ? ' [нужна для перевода]' : ''))].join('\n');
-  J.note('Память сайта', $('storage').textContent.replace(/\n/g, ' | '));
+  const key = await hyKey();
+  const text = describe(await inventory(storageEnv()), key);
+  $('storage').textContent = text;
+  J.note('Память сайта', text.replace(/\n/g, ' | '));
 }
-async function cleanStorage() {
+async function cleanStorage(keepHy) {
   if (busy) return; busy = true; setButtons(true);
   try {
-    const rows = await storageReport(); const gone = [];
-    for (const r of rows) {
-      if (r.where === 'кэш' && !r.app) {
-        step('Удаляю кэш', r.name + ', ' + r.mb + ' МБ');
-        try { const ok = await caches.delete(r.name); note('Кэш ' + r.name, ok ? 'удалён' : 'браузер ответил: такого нет'); if (ok) gone.push(r.name + ' ' + r.mb + ' МБ'); }
-        catch (e) { J.error('Кэш ' + r.name + ' не удалился', e.message || String(e)); }
-      }
-      if (r.where === 'файлы движка' && !r.hy && r.key) {
-        step('Удаляю файл движка', r.name + ', ' + r.mb + ' МБ');
-        try { const { CacheManager } = await import('../vendor/wllama-4.1.0/index.js'); const cm = new CacheManager(); await cm.delete(r.key); const left = await cm.getSize(r.key); note('Файл ' + r.name, left < 0 ? 'удалён' : 'остался, ' + Math.round(left / 1048576) + ' МБ'); if (left < 0) gone.push(r.name + ' ' + r.mb + ' МБ'); }
-        catch (e) { J.error('Файл ' + r.name + ' не удалился', e.message || String(e)); }
-      }
-    }
-    note('Удалено из памяти сайта', gone.join(', ') || 'нечего');
-    setStatus(gone.length ? 'Удалено: ' + gone.join(', ') + '. Строка «Всего занято» в Safari обновляется с опозданием.' : 'Удалять нечего: в списке только Hy-MT3 и файлы приложения');
-    await showStorage(); await showSiteModel();
-  } catch (e) { fail('Очистка', e.message); } finally { busy = false; setButtons(false); renderJournal(); }
+    step(keepHy ? 'Удаляю лишнее, Hy-MT3 оставляю' : 'Удаляю всё лишнее вместе с сохранённой Hy-MT3');
+    const r = await cleanup(storageEnv(), { hyKey: await hyKey(), keepHy });
+    for (const l of r.log) J.note('Очистка', l);
+    const left = describe(r.after, await hyKey());
+    J.note('После очистки', left.replace(/\n/g, ' | '));
+    $('storage').textContent = left;
+    const bad = r.log.filter(l => l.startsWith('✖'));
+    setStatus(r.log.length ? (bad.length ? 'Не всё удалилось: ' + bad.join('; ') : 'Удалено: ' + r.log.length + ' шт. Что осталось — список выше.') : 'Удалять нечего: лишнего нет, список выше.', bad.length > 0);
+    await showSiteModel();
+  } catch (e) { fail('Очистка', e.message || String(e)); } finally { busy = false; setButtons(false); renderJournal(); }
 }
 
 async function showSiteModel() {
@@ -396,7 +374,8 @@ export async function init() {
     list.appendChild(d);
   }
   $('save').onclick = saveToSite;
-  $('clean').onclick = cleanStorage;
+  $('clean').onclick = () => cleanStorage(true);
+  $('cleanAll').onclick = () => cleanStorage(false);
   showSiteModel(); showStorage().catch(() => {});
   $('share').onclick = () => shareJournal(false);
   $('shareLast').onclick = () => shareJournal(true);

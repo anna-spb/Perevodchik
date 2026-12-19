@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { createJournal, summarize, isNoise } from '../offline/journal.mjs';
 import { PHRASES, checkMeaning } from '../offline/phrases.mjs';
 import { hyPrompt, termsFor, maxTokensFor } from '../offline/prompts.mjs';
+import { inventory, cleanup, describe } from '../offline/storage.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 class MemStore { constructor() { this.m = new Map(); } getItem(k) { return this.m.has(k) ? this.m.get(k) : null; } setItem(k, v) { this.m.set(k, String(v)); } removeItem(k) { this.m.delete(k); } }
@@ -139,7 +140,7 @@ async function openPage(store, workerBehaviour) {
   assert.equal(createJournal(store).interrupted(), null);
   const titles = [...p.doc.querySelectorAll('button.cand')].map(b => b.textContent);
   assert.ok(titles[0].startsWith('Сохранить модель в память сайта'), 'первая кнопка — сохранить модель');
-  assert.ok(titles.some(t => /Удалить из памяти сайта всё лишнее/.test(t)));
+  assert.ok(titles.some(t => /Удалить лишнее, Hy-MT3 оставить/.test(t)) && titles.some(t => /вместе с сохранённой Hy-MT3/.test(t)));
   assert.ok(/из памяти сайта: 1 поток, обычный вывод/.test(titles.filter(t => /^Hy-MT3|^Запасной/.test(t))[0]), 'первым запуском идёт самый осторожный вариант');
   assert.ok(!titles.some(t => /видеочип|Qwen|Gemma|Замер/.test(t)), 'лишних кнопок нет');
 }
@@ -194,6 +195,36 @@ async function openPage(store, workerBehaviour) {
   assert.match(j2.text(), /CPU model buffer size/);
   assert.equal(summarize(j2.entries(), true).split('■').length, 2, 'только последний запуск');
   assert.ok(sum.length < 2000);
+}
+
+// 6. Память сайта: опись и очистка. Кэши приложения и localStorage не трогаем; Hy-MT3 — по выбору.
+{
+  const mkResp = (len) => ({ headers: { get: (h) => h === 'content-length' ? String(len) : null } });
+  const store = { 'perevodchik-v4': { a: 1000 }, 'perevodchik-vendor-sherpa-1.13.7': { w: 27e6 }, 'perevodchik-ivrit-zipformer-v1': { e: 70e6 }, 'perevodchik-ivrit-transformers-v1': { enc: 288e6, dec: 344e6 } };
+  const cs = { keys: async () => Object.keys(store), open: async (n) => ({ keys: async () => Object.keys(store[n]), match: async (k) => mkResp(store[n][k]) }), delete: async (n) => { const had = n in store; delete store[n]; return had; } };
+  const mkDir = (files, dirs = {}) => {
+    const d = { kind: 'directory', files, dirs,
+      async *entries() { for (const [n, sz] of Object.entries(files)) yield [n, { kind: 'file', getFile: async () => ({ size: sz }) }]; for (const [n, sub] of Object.entries(dirs)) yield [n, sub]; },
+      removeEntry: async (n) => { if (!(n in files)) throw new Error('нет такого'); delete files[n]; } };
+    return d;
+  };
+  const cacheDir = mkDir({ 'abc_Hy-MT3.gguf': 1286e6, '__metadata__abc_Hy-MT3.gguf': 200, 'def_Qwen3-0.6B-Q8_0.gguf': 639e6, '__metadata__def_Qwen3-0.6B-Q8_0.gguf': 200 });
+  const root = mkDir({}, { cache: cacheDir });
+  const ls = new MemStore(); ls.setItem('gm-key', 'AIza'); ls.setItem('olab.journal.v1', '[]');
+  Object.defineProperty(ls, 'length', { get: () => ls.m.size }); ls.key = (i) => [...ls.m.keys()][i];
+  const dbs = ['ort-cache']; const idb = { databases: async () => dbs.map(name => ({ name })), deleteDatabase: (n) => { const r = {}; setTimeout(() => { dbs.splice(dbs.indexOf(n), 1); r.onsuccess(); }, 1); return r; } };
+  const env = { caches: cs, storage: { estimate: async () => ({ usage: 2.7e9 }), getDirectory: async () => root }, localStorage: ls, indexedDB: idb };
+  const inv = await inventory(env);
+  assert.equal(inv.caches.length, 4); assert.equal(inv.opfs.length, 4);
+  assert.match(describe(inv, 'abc_Hy-MT3'), /cache\/abc_Hy-MT3\.gguf: 1226 МБ — сохранённая Hy-MT3/);
+  const r = await cleanup(env, { hyKey: 'abc_Hy-MT3', keepHy: true });
+  assert.deepEqual(Object.keys(store).sort(), ['perevodchik-ivrit-zipformer-v1', 'perevodchik-v4', 'perevodchik-vendor-sherpa-1.13.7']);
+  assert.deepEqual(Object.keys(cacheDir.files).sort(), ['__metadata__abc_Hy-MT3.gguf', 'abc_Hy-MT3.gguf']);
+  assert.equal(dbs.length, 0);
+  assert.equal(ls.getItem('gm-key'), 'AIza', 'ключ Gemini на месте');
+  assert.ok(r.log.some(l => /✓ удалён кэш perevodchik-ivrit-transformers-v1 \(603 МБ\)/.test(l)));
+  await cleanup(env, { hyKey: 'abc_Hy-MT3', keepHy: false });
+  assert.equal(Object.keys(cacheDir.files).length, 0, 'Hy-MT3 удаляется только второй кнопкой');
 }
 
 console.log('offline-lab: все проверки прошли');
