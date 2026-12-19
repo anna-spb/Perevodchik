@@ -88,13 +88,13 @@ export function summarize(entries, onlyLast = false) {
     else if (/^Фраза \d+$/.test(e.s)) cur.phrases.push(e.s.replace('Фраза ', '') + ') ' + e.i);
     else if (/^Скорость фразы/.test(e.s)) cur.speed.push(e.i);
     else if (e.s === 'движок' && /\[heap\] (\d+)/.test(e.i || '')) cur.heap = Math.max(cur.heap, +RegExp.$1);
-    else if (e.k === 'error' || /Multithread enabled|Изоляция|Потоков нет|^Учёт места|^Вывод|\[read\]|^Прогрев|^Чтение файла|^loadModel/.test((e.s || '') + ' ' + (e.i || ''))) { const line = e.s + (e.i ? ': ' + e.i : ''); const last = cur.notes[cur.notes.length - 1]; if (/\[read\] прочитано/.test(line) && last && /\[read\] прочитано/.test(last)) cur.notes[cur.notes.length - 1] = line; else cur.notes.push(line); }
+    else if (e.k === 'error' || /Multithread enabled|Изоляция|Потоков нет|^Учёт места|^Вывод|\[read\]|^Прогрев|^Чтение файла|^loadModel|^Попытка загрузки|^Модель встала|^Сдалась|^Повтор|OPFS/.test((e.s || '') + ' ' + (e.i || ''))) { const line = e.s + (e.i ? ': ' + e.i : ''); const last = cur.notes[cur.notes.length - 1]; if (/\[read\] прочитано/.test(line) && last && /\[read\] прочитано/.test(last)) cur.notes[cur.notes.length - 1] = line; else cur.notes.push(line); }
   }
   const pad = n => String(n).padStart(2, '0');
   const ts = t => { const d = new Date(t); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
   const pick = onlyLast ? runs.slice(-1) : runs;
   return pick.map(r => [
-    '■ ' + r.name + ' (' + ts(r.t) + ', версия ' + (r.env.version || '?') + ', потоки: ' + (r.env.isolated ? 'есть' : 'нет') + (r.env.attempt ? ', попытка подряд ' + r.env.attempt : '') + (r.env.sincePrevSec != null ? ', с конца прошлого запуска ' + r.env.sincePrevSec + ' с' : '') + ')',
+    '■ ' + r.name + ' (' + ts(r.t) + ', версия ' + (r.env.version || '?') + ', потоки: ' + (r.env.isolated ? 'есть' : 'нет') + (r.env.loadTry ? ', попытка загрузки ' + r.env.loadTry + ' из ' + r.env.loadTries : r.env.attempt ? ', попытка подряд ' + r.env.attempt : '') + (r.env.sincePrevSec != null ? ', с конца прошлого запуска ' + r.env.sincePrevSec + ' с' : '') + ')',
     r.load ? 'загрузка: ' + r.load : '',
     r.crash ? '‼ оборвался: ' + r.crash : (r.end ? 'итог: ' + r.end : 'не закончен'),
     r.heap ? 'память WASM до ' + r.heap + ' МБ' : '',

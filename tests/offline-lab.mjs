@@ -141,8 +141,41 @@ async function openPage(store, workerBehaviour) {
   const titles = [...p.doc.querySelectorAll('button.cand')].map(b => b.textContent);
   assert.ok(titles[0].startsWith('Сохранить модель в память сайта'), 'первая кнопка — сохранить модель');
   assert.ok(titles.some(t => /Удалить лишнее, Hy-MT3 оставить/.test(t)) && titles.some(t => /вместе с сохранённой Hy-MT3/.test(t)));
-  assert.ok(/из памяти сайта: 1 поток, обычный вывод/.test(titles.filter(t => /^Hy-MT3|^Запасной/.test(t))[0]), 'первым запуском идёт самый осторожный вариант');
+  assert.ok(/из памяти сайта: сама повторяет загрузку до 10 раз/.test(titles.filter(t => /^Hy-MT3|^Запасной/.test(t))[0]), 'первым запуском идёт загрузка с повторами');
   assert.ok(!titles.some(t => /видеочип|Qwen|Gemma|Замер/.test(t)), 'лишних кнопок нет');
+}
+
+
+// 3г. Автоповтор: прошлый запуск «сама повторяет загрузку» оборвался на загрузке — страница сама ставит следующую попытку.
+{
+  const store = new MemStore();
+  const j = createJournal(store);
+  j.startRun('Hy-MT3 из памяти сайта: сама повторяет загрузку до 10 раз', { cid: 'site-retry', loadTry: 1, loadTries: 10 });
+  j.step('Гружу модель в движок', 'на процессор, из памяти сайта');
+  store.setItem('olab.retry.v1', JSON.stringify({ cid: 'site-retry', n: 1, t0: Date.now() - 5000 }));
+  const p = await openPage(store, () => {});
+  assert.match(p.doc.getElementById('status').textContent, /Через 5 с сама начну попытку 2 из 10/);
+  assert.equal(p.doc.getElementById('retryStop').hidden, false);
+  p.doc.getElementById('retryStop').click();
+  assert.equal(store.getItem('olab.retry.v1'), null, 'остановка стирает счётчик');
+  assert.match(p.doc.getElementById('status').textContent, /Повторы остановлены/);
+  // обрыв не на загрузке: повторов нет
+  const j2 = createJournal(store);
+  j2.startRun('Hy-MT3 из памяти сайта: сама повторяет загрузку до 10 раз', { cid: 'site-retry' });
+  j2.step('Перевожу фразу 3', '...');
+  store.setItem('olab.retry.v1', JSON.stringify({ cid: 'site-retry', n: 2, t0: 0 }));
+  const p2 = await openPage(store, () => {});
+  assert.equal(p2.doc.getElementById('retryStop').hidden, true);
+  assert.equal(store.getItem('olab.retry.v1'), null);
+  assert.match(createJournal(store).text(), /Повторы не нужны/);
+  // десятая попытка оборвалась: сдаётся
+  const j3 = createJournal(store);
+  j3.startRun('Hy-MT3 из памяти сайта: сама повторяет загрузку до 10 раз', { cid: 'site-retry' });
+  j3.step('Гружу модель в движок', '');
+  store.setItem('olab.retry.v1', JSON.stringify({ cid: 'site-retry', n: 10, t0: 0 }));
+  const p3 = await openPage(store, () => {});
+  assert.match(p3.doc.getElementById('status').textContent, /больше не повторяю/);
+  assert.equal(store.getItem('olab.retry.v1'), null);
 }
 
 // 4. Изоляция для потоков: регистрируем свой service worker только на fast.html и не уходим в бесконечные перезагрузки.
@@ -250,6 +283,8 @@ async function openPage(store, workerBehaviour) {
   assert.equal(crashStreak(E.slice(0, 2), t + 100000), 0);
   assert.equal(crashStreak(E, t + 3600000), 0);
   const lab = await import('../offline/lab.mjs');
+  assert.equal(lab.CANDIDATES[0].id, 'site-retry'); assert.equal(lab.CANDIDATES[0].retry, 10);
+  lab.CANDIDATES.shift();
   const ids = lab.CANDIDATES.map(c => c.id);
   assert.deepEqual(ids.slice(0, 7), ['ab-b2', 'ab-e2', 'ab-e', 'ab-a', 'ab-b', 'ab-c', 'ab-d']);
   assert.ok(lab.CANDIDATES[0].read.chunkMB === 4 && lab.CANDIDATES[0].read.progress && lab.CANDIDATES[1].read.progress && lab.CANDIDATES[1].pulseMs === 250 && lab.CANDIDATES[2].read.sync && !lab.CANDIDATES[3].read && lab.CANDIDATES[4].read && lab.CANDIDATES[5].quiet && lab.CANDIDATES[6].warm);

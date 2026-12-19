@@ -6,12 +6,14 @@ import { PHRASES, checkMeaning } from './phrases.mjs';
 import { hyPrompt, maxTokensFor, cleanOut } from './prompts.mjs';
 import { inventory, describe, cleanup, probeAccounting } from './storage.mjs';
 
-export const VERSION = '19 дек, 23:45';
+export const VERSION = '20 дек, 00:15';
 const J = createJournal(localStorage);
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 export const CANDIDATES = [
+  { id: 'site-retry', kind: 'gguf', site: true, gpu: false, retry: 10, pulseMs: 250, title: 'Hy-MT3 из памяти сайта: сама повторяет загрузку до 10 раз', note: 'Файл не выбирать: модель берётся из памяти сайта (сначала один раз нажми «Сохранить модель в память сайта»). Если вкладка оборвётся на загрузке, после перезапуска страница сама начнёт загрузку снова, до 10 попыток. Ничего не нажимай, просто жди на странице.',
+    params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 1 } },
   { id: 'ab-b2', variant: 'B2', kind: 'gguf', gpu: false, read: { chunkMB: 4, yieldMs: 0, progress: true }, pulseMs: 250, title: 'B2: Hy-MT3, чтение без мусора + точный замер', note: 'Нужно выбрать файл в рамке. Файл читается кусками по 4 МБ в один и тот же буфер (без горы выброшенных кусков в памяти), журнал как в E2.',
     params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 1 } },
   { id: 'ab-e2', variant: 'E2', kind: 'gguf', gpu: false, read: { sync: true, progress: true }, pulseMs: 250, title: 'E2: Hy-MT3, как E + точный замер загрузки', note: 'Нужно выбрать файл в рамке. Ровно E, только журнал подробнее: пульс 4 раза в секунду и сколько файла прочитано, чтобы увидеть, где именно обрывается.',
@@ -100,10 +102,18 @@ function showCrashBanner() {
     '<br><small>Это было ' + (age < 1 ? 'только что' : age + ' мин назад') + '. Всё записано в журнал ниже — нажми «Отправить журнал».</small>';
   box.hidden = false;
   J.acknowledge();
+  return c;
 }
 
+// ---------- повтор загрузки после обрыва ----------
+const RETRY_KEY = 'olab.retry.v1';
+let retryState = null, retryTimer = null;
+function readRetry() { try { return JSON.parse(localStorage.getItem(RETRY_KEY) || 'null'); } catch { return null; } }
+function writeRetry(r) { try { if (r) localStorage.setItem(RETRY_KEY, JSON.stringify(r)); else localStorage.removeItem(RETRY_KEY); } catch {} }
+function stopRetry(why) { if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; } writeRetry(null); retryState = null; if (why) { note('Повторы остановлены', why); setStatus('Повторы остановлены: ' + why); } $('retryStop').hidden = true; }
+
 // ---------- запуск кандидата ----------
-async function run(c) {
+async function run(c, opts = {}) {
   if (busy) return;
   busy = true; setButtons(true);
   $('results').innerHTML = '';
@@ -115,11 +125,17 @@ async function run(c) {
   if (c.needIso && !globalThis.crossOriginIsolated) note('Потоков нет', 'страница без изоляции — движок пойдёт в один поток; для потоков открой offline/fast.html');
   const env = await snapshotEnv();
   const attempt = crashStreak(J.entries()) + 1, sincePrevSec = sincePrevRun(J.entries());
-  J.startRun(c.title, Object.assign({ version: VERSION, attempt, sincePrevSec, pulseMs: c.pulseMs || 2000 }, env, file ? { file: file.name, fileMB: Math.round(file.size / 1048576) } : {}));
+  if (c.retry) {
+    const prev = readRetry();
+    retryState = opts.auto && prev && prev.cid === c.id ? { cid: c.id, n: prev.n + 1, t0: prev.t0 } : { cid: c.id, n: 1, t0: Date.now() };
+    writeRetry(retryState);
+  } else retryState = null;
+  J.startRun(c.title, Object.assign({ version: VERSION, cid: c.id, attempt, sincePrevSec, pulseMs: c.pulseMs || 2000 }, env, retryState ? { loadTry: retryState.n, loadTries: c.retry } : {}, file ? { file: file.name, fileMB: Math.round(file.size / 1048576) } : {}));
   quiet = !!c.quiet;
   heartbeat = setInterval(() => J.alive(document.visibilityState === 'visible'), c.pulseMs || 2000);
   $('stay').hidden = false;
   try { const p = await navigator.storage.persist(); note('Хранилище закреплено', String(p)); } catch {}
+  if (retryState) { note('Попытка загрузки', retryState.n + ' из ' + c.retry + (opts.auto ? ' (сама, после обрыва)' : '')); setStatus('Попытка загрузки ' + retryState.n + ' из ' + c.retry + '. Не уходи со страницы.'); }
   try {
     if (c.kind === 'tf') await runTf(c);
     else if (c.kind === 'gguf') await runGguf(c, file);
@@ -127,6 +143,7 @@ async function run(c) {
   } catch (err) {
     fail('Остановилось', (err && (err.message || err)) + '');
     J.finish({ error: String(err && err.message || err) });
+    if (retryState) stopRetry('ошибка без обрыва вкладки, повторять бессмысленно');
   } finally {
     clearInterval(heartbeat); heartbeat = null; $('stay').hidden = true; quiet = false;
     if (worker) { worker.terminate(); worker = null; }
@@ -210,7 +227,9 @@ async function runGguf(c, file) {
   globalThis.LAB_READ = c.read || null;
   if (c.read) note('Чтение файла', 'вариант ' + c.variant + ': ' + (c.read.sync ? 'синхронное чтение в воркере (FileReaderSync), без Asyncify' + (c.read.progress ? ', с замером' : '') : 'воркер сам читает файл кусками по ' + c.read.chunkMB + ' МБ в один буфер, пауза между кусками' + (c.read.progress ? ', с замером' : '')));
   if (c.warm) await warmUp(c.warm);
-  const { Wllama } = await import(c.lab ? '../vendor/wllama-4.1.0/index-lab.js' : c.read ? '../vendor/wllama-4.1.0/index-read.js' : '../vendor/wllama-4.1.0/index.js');
+  // Свои копии движка грузим с ?v=версия: сервис-воркер приложения отдаёт vendor/ из кэша навсегда, и без метки телефон берёт старую копию.
+  const V = '?v=' + encodeURIComponent(VERSION);
+  const { Wllama } = await import(c.lab ? '../vendor/wllama-4.1.0/index-lab.js' + V : c.read ? '../vendor/wllama-4.1.0/index-read.js' + V : '../vendor/wllama-4.1.0/index.js');
   const base = new URL('../vendor/wllama-4.1.0/', import.meta.url).href;
   let nativeLines = 0;
   const pass = (kind) => (...a) => {
@@ -242,6 +261,7 @@ async function runGguf(c, file) {
   } else await wll.loadModel([file], Object.assign({ log_level: 2 }, c.params));
   const loadMs = performance.now() - t0;
   if (c.pulseMs) note('loadModel вернулся', 'через ' + (loadMs / 1000).toFixed(2) + ' с после начала загрузки');
+  if (retryState) { note('Модель встала', 'с попытки ' + retryState.n + ' из ' + c.retry + ', с первой попытки прошло ' + Math.round((Date.now() - retryState.t0) / 1000) + ' с'); writeRetry(null); retryState = null; }
   step('Модель загружена', (loadMs / 1000).toFixed(1) + ' с');
   if (c.settle) { step('Пауза после загрузки', (c.settle / 1000) + ' с'); await new Promise(r => setTimeout(r, c.settle)); }
   const times = []; let bad = 0;
@@ -429,7 +449,7 @@ export async function init() {
     J.visibility(vis);
     J.note(busy ? (vis ? 'Вернулась на страницу посреди проверки' : 'Ушла со страницы посреди проверки — iOS может убить вкладку') : 'Видимость: ' + document.visibilityState);
   });
-  showCrashBanner();
+  const crashed = showCrashBanner();
   const list = $('cands');
   for (const c of CANDIDATES) {
     const d = document.createElement('div'); d.className = 'cand-box';
@@ -438,6 +458,23 @@ export async function init() {
     list.appendChild(d);
   }
   $('save').onclick = saveToSite;
+  if ($('retryStop')) $('retryStop').onclick = () => stopRetry('остановила вручную');
+  // Автоповтор: прошлый запуск этой кнопки оборвался на загрузке — начинаем снова сами, без файла и без нажатий.
+  const rs = readRetry();
+  if (rs) {
+    const c = CANDIDATES.find(x => x.id === rs.cid);
+    const atLoad = crashed && /Гружу модель|Открываю модель|Загружаю движок/.test(crashed.stage || '');
+    if (!c || !crashed || (crashed.env && crashed.env.cid !== rs.cid)) writeRetry(null);
+    else if (!atLoad) { note('Повторы не нужны', 'оборвалось не на загрузке, а на шаге: ' + crashed.stage); writeRetry(null); }
+    else if (rs.n >= c.retry) { note('Сдалась', 'загрузка обрывалась ' + rs.n + ' раз подряд'); setStatus('Загрузка оборвалась ' + rs.n + ' раз подряд, больше не повторяю. Нажми «Скопировать сводку».', true); writeRetry(null); }
+    else {
+      const left = 5;
+      note('Повторю загрузку', 'попытка ' + (rs.n + 1) + ' из ' + c.retry + ' через ' + left + ' с');
+      setStatus('Загрузка оборвалась на попытке ' + rs.n + '. Через ' + left + ' с сама начну попытку ' + (rs.n + 1) + ' из ' + c.retry + '. Ничего не нажимай.');
+      $('retryStop').hidden = false;
+      retryTimer = setTimeout(() => { retryTimer = null; $('retryStop').hidden = true; run(c, { auto: true }); }, left * 1000);
+    }
+  }
   $('clean').onclick = () => cleanStorage(true);
   $('cleanAll').onclick = () => cleanStorage(false);
   if ($('probeStore')) $('probeStore').onclick = () => probeStorage();
