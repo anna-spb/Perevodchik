@@ -5,7 +5,7 @@ import { createJournal, fmtMB, summarize, isNoise } from './journal.mjs';
 import { PHRASES, checkMeaning } from './phrases.mjs';
 import { hyPrompt, cleanOut } from './prompts.mjs';
 
-export const VERSION = '20 дек, 00:50';
+export const VERSION = '20 дек, 01:00';
 const J = createJournal(localStorage);
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -67,6 +67,16 @@ function showCrashBanner() {
   J.acknowledge();
 }
 
+// ---------- выгрузка ----------
+// wllama 4.1.0: exit() закрывает воркер движка (worker.terminate()), вместе с ним уходит память движка ~1,3 ГБ.
+async function unloadModel(why) {
+  if (!wll) return;
+  const w = wll; wll = null;
+  const t0 = performance.now();
+  try { await w.exit(); note('Модель выгружена', why + ', воркер движка закрыт за ' + Math.round(performance.now() - t0) + ' мс'); }
+  catch (e) { note('Модель выгружена с ошибкой', why + ': ' + (e.message || e)); }
+}
+
 // ---------- запуск ----------
 async function run() {
   if (busy) return;
@@ -83,7 +93,7 @@ async function run() {
   catch (err) { fail('Остановилось', (err && (err.message || err)) + ''); J.finish({ error: String(err && err.message || err) }); }
   finally {
     clearInterval(heartbeat); heartbeat = null; $('stay').hidden = true;
-    if (wll) { try { await wll.exit(); } catch {} wll = null; }
+    await unloadModel('после запуска');
     busy = false; $('run').disabled = false; renderJournal();
   }
 }
@@ -211,7 +221,8 @@ export async function init() {
   $('ver').textContent = 'версия ' + VERSION;
   window.addEventListener('error', (e) => J.error('Ошибка страницы', (e.message || '') + ' ' + (e.filename || '') + ':' + (e.lineno || '')));
   window.addEventListener('unhandledrejection', (e) => J.error('Необработанный отказ', String(e.reason && (e.reason.message || e.reason))));
-  window.addEventListener('pagehide', () => J.note('Страница скрывается (pagehide)'));
+  // Уход со страницы или перезагрузка: закрываем воркер движка сразу (terminate синхронный), не дожидаясь браузера.
+  window.addEventListener('pagehide', () => { J.note('Страница скрывается (pagehide)'); if (wll) unloadModel('при уходе со страницы'); });
   document.addEventListener('visibilitychange', () => {
     const vis = document.visibilityState === 'visible';
     J.visibility(vis);
