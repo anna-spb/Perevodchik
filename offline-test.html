@@ -12,7 +12,6 @@
   #env { white-space:pre-wrap; font-size:13px; color:var(--muted); margin:8px 0 12px; }
   #crash { background:var(--bad); border-radius:10px; padding:10px 12px; margin:10px 0; }
   .filebox { border:1px dashed var(--line); border-radius:10px; padding:10px; margin:10px 0; }
-  .cand-box { margin:10px 0; }
   button { font:inherit; padding:12px 14px; border-radius:10px; border:1px solid var(--line); background:transparent; color:var(--fg); width:100%; text-align:left; }
   button.cand { border-color:var(--acc); }
   button:disabled { opacity:.45; }
@@ -37,23 +36,18 @@
 <div id="stay" class="stay" hidden>Не уходи со страницы и не гаси экран, пока не появятся переводы. В фоне iOS убивает тяжёлую вкладку.</div>
 
 <div class="filebox">
-  <label><b>Файл модели GGUF</b> (для Hy-MT3): <input id="gguf" type="file"></label>
+  <label><b>Файл модели GGUF</b> (Hy-MT3-1.8B-Q4_K_M.gguf): <input id="gguf" type="file"></label>
   <div id="fname" class="cnote">файл не выбран</div>
-  <button id="save" class="cand" style="margin-top:8px">Сохранить модель в память сайта (один раз)</button>
-  <div id="sitemodel" class="cnote"></div>
-  <div id="storage" class="cnote" style="white-space:pre-wrap"></div>
-  <button id="clean" class="cand" style="margin-top:8px">Удалить лишнее, Hy-MT3 оставить</button>
-  <button id="cleanAll" class="cand" style="margin-top:8px">Удалить лишнее вместе с сохранённой Hy-MT3 (освободит 1,3 ГБ)</button>
-  <button id="probeStore" class="cand" style="margin-top:8px">Проверить, освобождает ли Safari место (запишу и удалю 100 МБ)</button>
 </div>
 
-<div id="cands"></div>
-<button id="retryStop" class="cand" hidden style="margin:8px 0">Остановить повторы</button>
-<div id="status" class="status">Выбери проверку. Каждый шаг пишется в журнал до того, как начаться.</div>
+<button id="run" class="cand">Hy-MT3: перевести 10 фраз</button>
+<div class="cnote">Выбери файл в рамке, нажми и не уходи со страницы, пока не появится «Готово». Один поток, файл читается прямо в движок.</div>
+<div id="status" class="status">Выбери файл и нажми кнопку. Каждый шаг пишется в журнал до того, как начаться.</div>
 <div id="results"></div>
 
-<div class="tools"><button id="share">Отправить журнал</button><button id="shareLast">Отправить только последний запуск</button></div>
-<div class="tools"><button id="copySum">Скопировать сводку</button><button id="clear">Очистить журнал</button></div>
+<div class="tools"><button id="share">Отправить журнал</button><button id="copySum">Скопировать сводку</button></div>
+<div class="tools"><button id="clear">Очистить журнал</button></div>
+<button id="del" style="margin:6px 0 10px">Удалить модель из памяти сайта</button>
 <div id="journal"></div>
 <textarea id="dump" hidden></textarea>
 
