@@ -5,7 +5,7 @@ import { createJournal, fmtMB, summarize, isNoise } from './journal.mjs';
 import { PHRASES, checkMeaning } from './phrases.mjs';
 import { hyPrompt, cleanOut } from './prompts.mjs';
 
-export const VERSION = '20 дек, 00:40';
+export const VERSION = '20 дек, 00:50';
 const J = createJournal(localStorage);
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -42,7 +42,7 @@ function envText(e) {
   return [
     'iOS ' + (e.ios || '?') + ', Safari ' + (e.safari || '?') + (e.standalone ? ', с экрана «Домой»' : ', вкладка Safari'),
     'JSPI: ' + (e.jspi ? 'есть' : 'нет') + ', relaxed SIMD: ' + (e.relaxedSimd ? 'есть' : 'нет'),
-    'Хранилище сайта: занято ' + (e.storageUsedMB ?? '?') + ' МБ из ' + (e.storageQuotaMB ?? '?') + ' МБ',
+    'Хранилище сайта: занято ' + (e.storageUsedMB ?? '?') + ' МБ из ' + (e.storageQuotaMB ?? '?') + ' МБ (Safari обновляет эту цифру с опозданием)',
   ].join('\n');
 }
 
@@ -188,6 +188,7 @@ async function onDelete() {
     const bad = log.filter(l => l.startsWith('✖'));
     const freed = log.filter(l => /\.gguf/.test(l) && l.startsWith('✓')).length;
     setStatus(bad.length ? 'Не всё удалилось: ' + bad.join('; ') : freed ? 'Модель удалена из памяти сайта.' : 'Модели в памяти сайта не было, удалять нечего.', bad.length > 0);
+    try { $('env').textContent = envText(await snapshotEnv()); } catch {}
   } catch (e) { fail('Удаление', e.message || String(e)); }
   finally { busy = false; $('run').disabled = false; $('del').disabled = false; renderJournal(); }
 }
@@ -196,18 +197,14 @@ async function onDelete() {
 async function shareJournal() {
   const env = await snapshotEnv().catch(() => ({}));
   const head = 'Проверка офлайн-перевода, версия ' + VERSION + '\n' + envText(env);
-  const short = head + '\n\n' + summarize(J.entries());
   const full = head + '\n\n' + J.text();
-  // Полный журнал — файлом (текстом он не пролезает), в сообщение — короткая сводка.
+  // Один файл: полный журнал .txt, без сводки рядом (иначе «Поделиться» отправляет два файла).
   try {
-    if (navigator.share) {
-      const file = typeof File !== 'undefined' ? new File([full], 'zhurnal-perevoda.txt', { type: 'text/plain' }) : null;
-      if (file && navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], text: short }); return; }
-      await navigator.share({ title: 'Журнал офлайн-перевода', text: short }); return;
-    }
+    const file = typeof File !== 'undefined' ? new File([full], 'zhurnal-perevoda.txt', { type: 'text/plain' }) : null;
+    if (navigator.share && file && navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file] }); return; }
   } catch (e) { if (e && e.name === 'AbortError') return; }
-  try { await navigator.clipboard.writeText(short); setStatus('Сводка скопирована, вставь её в чат'); return; } catch {}
-  $('dump').hidden = false; $('dump').value = short; $('dump').select();
+  try { await navigator.clipboard.writeText(full); setStatus('Журнал скопирован, вставь его в чат'); return; } catch {}
+  $('dump').hidden = false; $('dump').value = full; $('dump').select();
 }
 
 export async function init() {
