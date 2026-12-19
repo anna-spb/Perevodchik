@@ -4,7 +4,7 @@
 import { JSDOM } from 'jsdom';
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
-import { createJournal } from '../offline/journal.mjs';
+import { createJournal, summarize, isNoise } from '../offline/journal.mjs';
 import { PHRASES, checkMeaning } from '../offline/phrases.mjs';
 import { hyPrompt, termsFor, maxTokensFor } from '../offline/prompts.mjs';
 
@@ -156,6 +156,35 @@ async function openPage(store, workerBehaviour) {
   assert.equal(t.reloaded, 0);
   t = mk('/Perevodchik/offline-test.html', false, new MemStore()); assert.equal(await p.lab.ensureIsolation(t.win, t.nav, new MemStore()), 'not-fast-page');
   t = mk('/Perevodchik/offline/fast.html', true, new MemStore()); assert.equal(await p.lab.ensureIsolation(t.win, t.nav, new MemStore()), 'isolated');
+}
+
+// 5. Сводка для отправки: служебный дамп движка выкинут, по запуску — загрузка, переводы, обрыв, память.
+{
+  const st = new MemStore(); let t = Date.UTC(2026, 11, 19, 15, 18);
+  const j = createJournal(st, () => (t += 1000));
+  j.startRun('Hy-MT3 надёжно: 1 поток', { version: '19 дек, 20:50', isolated: false });
+  for (let i = 0; i < 300; i++) j.note('движок', 'llama_model_loader: - kv  ' + i + ': general.x str = y');
+  j.note('движок', 'print_info: n_layer = 32');
+  j.note('движок', 'load_tensors:          CPU model buffer size =  1281.11 MiB');
+  j.note('движок', '[heap] 1408 MB (file read)');
+  j.step('Модель загружена', '4.0 с');
+  j.note('Фраза 1', '7.6 с | Встреча не в 10:30, а в 11:15.');
+  j.note('Скорость фразы 1', 'первое слово через 2.1 с, ответ 14 ток., 2.5 ток/с');
+  j.finish({ phrases: 1, avgSec: 7.6 });
+  j.startRun('Hy-MT3: 2 потока', { version: '19 дек, 20:50', isolated: true });
+  j.step('Гружу модель в движок', 'на процессор');
+  const j2 = createJournal(st, () => (t += 1000)); j2.acknowledge();
+  const sum = summarize(j2.entries());
+  assert.match(sum, /■ Hy-MT3 надёжно: 1 поток .*потоки: нет/);
+  assert.match(sum, /загрузка: 4\.0 с/);
+  assert.match(sum, /1\) 7\.6 с \| Встреча не в 10:30, а в 11:15\./);
+  assert.match(sum, /память WASM до 1408 МБ/);
+  assert.match(sum, /■ Hy-MT3: 2 потока .*потоки: есть\)\n‼ оборвался: Гружу модель в движок/);
+  assert.ok(!/general\.x/.test(sum));
+  assert.ok(!/general\.x/.test(j2.text()), 'дамп выкинут и из полного журнала');
+  assert.match(j2.text(), /CPU model buffer size/);
+  assert.equal(summarize(j2.entries(), true).split('■').length, 2, 'только последний запуск');
+  assert.ok(sum.length < 2000);
 }
 
 console.log('offline-lab: все проверки прошли');

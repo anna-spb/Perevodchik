@@ -64,9 +64,44 @@ export function createJournal(storage, now = () => Date.now()) {
     text() {
       const pad = n => String(n).padStart(2, '0');
       const ts = t => { const d = new Date(t); return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()); };
-      return entries.map(e => ts(e.t) + ' ' + ({ run: '■', step: '→', note: '·', error: '✖', crash: '‼' }[e.k] || '?') + ' ' + e.s + (e.i ? ' | ' + e.i : '')).join('\n');
+      return entries.filter(e => !isNoise(e)).map(e => ts(e.t) + ' ' + ({ run: '■', step: '→', note: '·', error: '✖', crash: '‼' }[e.k] || '?') + ' ' + e.s + (e.i ? ' | ' + e.i : '')).join('\n');
     },
   };
+}
+
+// Служебный дамп движка, который раздувает журнал и ничего не говорит о причине: в журнал не пишем и при отправке выкидываем.
+const NOISE = /^(llama_model_loader: - kv|llama_model_loader: Dumping|llama_model_loader: - type|print_info:|load: (?!.*error)|llama_context: (?!.*(buffer|error|fail))|llama_kv_cache: (?!.*(buffer|size))|resolve_fused_ops: (resolving|fused)|srv +update|Loading "|Calling wllamaStart|Using async file read|Loading model\.\.\.|sched_reserve: (graph|reserving))/;
+export function isNoise(e) { return e && e.s === 'движок' && NOISE.test(e.i || ''); }
+
+// Короткая сводка по запускам: модель, потоки, загрузка, скорость, переводы, где оборвалось, память.
+export function summarize(entries, onlyLast = false) {
+  const runs = []; let cur = null;
+  for (const e of entries) {
+    if (e.k === 'run' && /^Запуск: /.test(e.s)) {
+      let env = {}; try { env = JSON.parse(e.i || '{}'); } catch {}
+      cur = { name: e.s.slice(8), t: e.t, env, phrases: [], speed: [], heap: 0, end: null, crash: null, load: null, notes: [] }; runs.push(cur); continue;
+    }
+    if (e.k === 'crash') { const r = runs[runs.length - 1]; if (r && !r.end) r.crash = e.s.replace('Прошлый запуск оборвался на шаге: ', '') + (e.i ? ' | ' + e.i : ''); continue; }
+    if (!cur) continue;
+    if (e.k === 'run' && /^Конец: /.test(e.s)) { cur.end = e.i || 'готово'; continue; }
+    if (e.s === 'Модель загружена') cur.load = e.i;
+    else if (/^Фраза \d+$/.test(e.s)) cur.phrases.push(e.s.replace('Фраза ', '') + ') ' + e.i);
+    else if (/^Скорость фразы/.test(e.s)) cur.speed.push(e.i);
+    else if (e.s === 'движок' && /\[heap\] (\d+)/.test(e.i || '')) cur.heap = Math.max(cur.heap, +RegExp.$1);
+    else if (e.k === 'error' || /Multithread enabled|Изоляция|Потоков нет/.test((e.s || '') + ' ' + (e.i || ''))) cur.notes.push(e.s + (e.i ? ': ' + e.i : ''));
+  }
+  const pad = n => String(n).padStart(2, '0');
+  const ts = t => { const d = new Date(t); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
+  const pick = onlyLast ? runs.slice(-1) : runs;
+  return pick.map(r => [
+    '■ ' + r.name + ' (' + ts(r.t) + ', версия ' + (r.env.version || '?') + ', потоки: ' + (r.env.isolated ? 'есть' : 'нет') + ')',
+    r.load ? 'загрузка: ' + r.load : '',
+    r.crash ? '‼ оборвался: ' + r.crash : (r.end ? 'итог: ' + r.end : 'не закончен'),
+    r.heap ? 'память WASM до ' + r.heap + ' МБ' : '',
+    ...r.notes.slice(0, 6).map(n => '· ' + n.slice(0, 200)),
+    ...r.phrases,
+    r.speed.length ? 'скорость: ' + r.speed.join(' / ') : '',
+  ].filter(Boolean).join('\n')).join('\n\n');
 }
 
 export function fmtMB(bytes) { return bytes == null || isNaN(bytes) ? '?' : (bytes / 1048576).toFixed(bytes < 10485760 ? 1 : 0) + ' МБ'; }

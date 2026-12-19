@@ -1,11 +1,11 @@
 // Проверка офлайн-перевода иврит → русский прямо в Safari на айфоне.
 // Главное здесь — журнал: каждый шаг пишется в localStorage ДО начала,
 // поэтому, если iOS сбросит вкладку, после перезагрузки видно, на каком шаге это случилось.
-import { createJournal, fmtMB } from './journal.mjs';
+import { createJournal, fmtMB, summarize, isNoise } from './journal.mjs';
 import { PHRASES, checkMeaning } from './phrases.mjs';
 import { hyPrompt, maxTokensFor, cleanOut } from './prompts.mjs';
 
-export const VERSION = '19 дек, 20:40';
+export const VERSION = '19 дек, 20:50';
 const J = createJournal(localStorage);
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -200,6 +200,7 @@ async function runGguf(c, file) {
   const pass = (kind) => (...a) => {
     const t = a.map(x => typeof x === 'string' ? x : (x && x.message) || JSON.stringify(x)).join(' ').trim();
     if (!t || nativeLines > 500 || /^Loading "|Multithread enabled/.test(t) && nativeLines > 50) return;
+    if (kind !== 'error' && isNoise({ s: 'движок', i: t })) return;
     nativeLines++;
     if (kind === 'error') J.error('движок', t); else J.note('движок', t);
     if (/buffer size|CPU|WebGPU|webgpu|offload|KV|compute|error|fail|memory|\[heap\]/i.test(t)) setStatus(t.slice(0, 160));
@@ -279,12 +280,21 @@ async function runProbe() {
 }
 
 // ---------- журнал наружу ----------
-async function shareJournal() {
+async function shareJournal(onlyLast) {
   const env = await snapshotEnv().catch(() => ({}));
-  const text = 'Проверка офлайн-перевода, версия ' + VERSION + '\n' + envText(env) + '\n\n' + J.text();
-  try { if (navigator.share) { await navigator.share({ title: 'Журнал офлайн-перевода', text }); return; } } catch (e) { if (e && e.name === 'AbortError') return; }
-  try { await navigator.clipboard.writeText(text); setStatus('Журнал скопирован, вставь его в чат'); return; } catch {}
-  $('dump').hidden = false; $('dump').value = text; $('dump').select();
+  const head = 'Проверка офлайн-перевода, версия ' + VERSION + '\n' + envText(env);
+  const short = head + '\n\n' + summarize(J.entries(), onlyLast);
+  const full = head + '\n\n' + J.text();
+  // Полный журнал — файлом (текстом он не пролезает), в сообщение — короткая сводка.
+  try {
+    if (navigator.share) {
+      const file = typeof File !== 'undefined' ? new File([full], 'zhurnal-perevoda.txt', { type: 'text/plain' }) : null;
+      if (!onlyLast && file && navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], text: short }); return; }
+      await navigator.share({ title: 'Журнал офлайн-перевода', text: short }); return;
+    }
+  } catch (e) { if (e && e.name === 'AbortError') return; }
+  try { await navigator.clipboard.writeText(short); setStatus('Сводка скопирована, вставь её в чат'); return; } catch {}
+  $('dump').hidden = false; $('dump').value = short; $('dump').select();
 }
 
 function setButtons(dis) { document.querySelectorAll('button.cand').forEach(b => { b.disabled = dis; }); }
@@ -328,7 +338,9 @@ export async function init() {
     d.querySelector('button').onclick = () => run(c);
     list.appendChild(d);
   }
-  $('share').onclick = shareJournal;
+  $('share').onclick = () => shareJournal(false);
+  $('shareLast').onclick = () => shareJournal(true);
+  $('copySum').onclick = async () => { const t = summarize(J.entries(), false); try { await navigator.clipboard.writeText(t); setStatus('Сводка всех запусков скопирована'); } catch { $('dump').hidden = false; $('dump').value = t; $('dump').select(); } };
   $('clear').onclick = () => { if (busy) return; J.clear(); $('crash').hidden = true; renderJournal(); setStatus('Журнал очищен'); };
   $('gguf').onchange = () => { const f = $('gguf').files[0]; $('fname').textContent = f ? f.name + ', ' + fmtMB(f.size) : 'файл не выбран'; if (f) note('Выбран файл', f.name + ', ' + fmtMB(f.size)); };
   renderJournal();
