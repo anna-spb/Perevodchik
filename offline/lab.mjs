@@ -5,20 +5,20 @@ import { createJournal, fmtMB, summarize, isNoise } from './journal.mjs';
 import { PHRASES, checkMeaning } from './phrases.mjs';
 import { hyPrompt, maxTokensFor, cleanOut } from './prompts.mjs';
 
-export const VERSION = '19 дек, 21:20';
+export const VERSION = '19 дек, 21:45';
 const J = createJournal(localStorage);
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 export const CANDIDATES = [
-  { id: 'site-t2', kind: 'gguf', site: true, gpu: false, fast: true, stream: true, prompt: 'plain', title: 'Hy-MT3 из памяти сайта: 2 потока, перевод по словам', note: 'Файл не выбирать: модель берётся из памяти сайта (сначала один раз нажми «Сохранить модель в память сайта»). Читается прямо в движок, без промежуточных копий. Для fast.html.',
-    params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 2 } },
-  { id: 'site-t2-gloss', kind: 'gguf', site: true, gpu: false, fast: true, stream: true, prompt: 'glossary', title: 'Hy-MT3 из памяти сайта: 2 потока + глоссарий', note: 'То же плюс деплой, прод, релиз в промпте, только если слово есть во фразе.',
-    params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 2 } },
+  { id: 'site-1t-plain', kind: 'gguf', site: true, settle: 3000, gpu: false, title: 'Hy-MT3 из памяти сайта: 1 поток, обычный вывод', note: 'Самый осторожный вариант: один поток, перевод целой строкой, как в первом удачном запуске (17:18). После загрузки 3 секунды паузы, чтобы браузер убрал мусор.',
+    params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 1 } },
   { id: 'hymt-cpu', kind: 'gguf', gpu: false, title: 'Запасной: Hy-MT3 из файла (как сработало в 17:45)', note: 'Нужно выбрать файл в рамке. Ровно тот запуск, что перевёл 10 из 10: на fast.html идёт в 2 потока, на обычной странице в один. Без перевода по словам.',
     params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false } },
-  { id: 'site-1t', kind: 'gguf', site: true, gpu: false, fast: true, stream: true, prompt: 'plain', title: 'Hy-MT3 из памяти сайта: 1 поток, перевод по словам', note: 'Для обычной страницы offline-test.html, без потоков.',
-    params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 1 } },
+  { id: 'site-t2', kind: 'gguf', site: true, settle: 3000, gpu: false, fast: true, stream: true, prompt: 'plain', title: 'Hy-MT3 из памяти сайта: 2 потока, перевод по словам', note: 'Файл не выбирать: модель берётся из памяти сайта (сначала один раз нажми «Сохранить модель в память сайта»). Читается прямо в движок, без промежуточных копий. Для fast.html.',
+    params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 2 } },
+  { id: 'site-t2-gloss', kind: 'gguf', site: true, settle: 3000, gpu: false, fast: true, stream: true, prompt: 'glossary', title: 'Hy-MT3 из памяти сайта: 2 потока + глоссарий', note: 'То же плюс деплой, прод, релиз в промпте, только если слово есть во фразе.',
+    params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 2 } },
 ];
 
 let busy = false, worker = null, wll = null, heartbeat = null;
@@ -195,6 +195,7 @@ async function runGguf(c, file) {
   } else await wll.loadModel([file], Object.assign({ log_level: 2 }, c.params));
   const loadMs = performance.now() - t0;
   step('Модель загружена', (loadMs / 1000).toFixed(1) + ' с');
+  if (c.settle) { step('Пауза после загрузки', (c.settle / 1000) + ' с'); await new Promise(r => setTimeout(r, c.settle)); }
   const times = []; let bad = 0;
   const mode = c.prompt || 'plain';
   for (let i = 0; i < PHRASES.length; i++) {
@@ -251,6 +252,43 @@ async function saveToSite() {
     await showSiteModel();
   } catch (e) { fail('Не сохранилось', e.message || String(e)); }
   finally { busy = false; setButtons(false); renderJournal(); }
+}
+
+// Что лежит в памяти сайта. Кэши основного приложения (perevodchik-v4, vendor, распознавание иврита) не трогаем.
+const APP_CACHES = /^(perevodchik-v\d+|perevodchik-vendor-|perevodchik-ivrit-zipformer)/;
+async function storageReport() {
+  const rows = [];
+  try {
+    for (const name of await caches.keys()) {
+      const c = await caches.open(name); let sum = 0, n = 0, unknown = 0;
+      for (const req of await c.keys()) { const r = await c.match(req); n++; const len = +(r && (r.headers.get('content-length') || r.headers.get('x-len'))) || 0; if (len) sum += len; else unknown++; }
+      rows.push({ where: 'кэш', name, mb: Math.round(sum / 1048576), n, unknown, app: APP_CACHES.test(name) });
+    }
+  } catch (e) { rows.push({ where: 'кэш', name: 'ошибка: ' + e.message, mb: 0 }); }
+  try {
+    const { CacheManager } = await import('../vendor/wllama-4.1.0/index.js');
+    const cm = new CacheManager(); const hy = await cm.getNameFromURL(SITE_URL);
+    for (const e of await cm.list()) { if (/\.json$|__metadata__/.test(e.name || '')) continue; rows.push({ where: 'файлы движка', name: e.name === hy ? 'Hy-MT3 (сохранённая модель)' : (e.metadata && e.metadata.originalURL) || e.name, key: e.name, mb: Math.round((e.size || 0) / 1048576), hy: e.name === hy }); }
+  } catch (e) { rows.push({ where: 'файлы движка', name: 'ошибка: ' + e.message, mb: 0 }); }
+  return rows;
+}
+async function showStorage() {
+  const rows = await storageReport();
+  let est = ''; try { const e = await navigator.storage.estimate(); est = 'Всего занято: ' + Math.round(e.usage / 1048576) + ' МБ'; } catch {}
+  $('storage').textContent = [est, ...rows.map(r => '· ' + r.name + ' — ' + r.mb + ' МБ' + (r.unknown ? ' (+' + r.unknown + ' файлов без размера)' : '') + (r.app ? ' [нужно приложению]' : r.hy ? ' [нужна для перевода]' : ''))].join('\n');
+  J.note('Память сайта', $('storage').textContent.replace(/\n/g, ' | '));
+}
+async function cleanStorage() {
+  if (busy) return; busy = true; setButtons(true);
+  try {
+    const rows = await storageReport(); const gone = [];
+    for (const r of rows) {
+      if (r.where === 'кэш' && !r.app) { await caches.delete(r.name); gone.push(r.name + ' ' + r.mb + ' МБ'); }
+      if (r.where === 'файлы движка' && !r.hy && r.key) { const { CacheManager } = await import('../vendor/wllama-4.1.0/index.js'); await new CacheManager().delete(r.key); gone.push(r.name + ' ' + r.mb + ' МБ'); }
+    }
+    note('Удалено из памяти сайта', gone.join(', ') || 'нечего'); setStatus(gone.length ? 'Удалено: ' + gone.join(', ') : 'Лишнего нет');
+    await showStorage(); await showSiteModel();
+  } catch (e) { fail('Очистка', e.message); } finally { busy = false; setButtons(false); renderJournal(); }
 }
 
 async function showSiteModel() {
@@ -349,7 +387,8 @@ export async function init() {
     list.appendChild(d);
   }
   $('save').onclick = saveToSite;
-  showSiteModel();
+  $('clean').onclick = cleanStorage;
+  showSiteModel(); showStorage().catch(() => {});
   $('share').onclick = () => shareJournal(false);
   $('shareLast').onclick = () => shareJournal(true);
   $('copySum').onclick = async () => { const t = summarize(J.entries(), false); try { await navigator.clipboard.writeText(t); setStatus('Сводка всех запусков скопирована'); } catch { $('dump').hidden = false; $('dump').value = t; $('dump').select(); } };

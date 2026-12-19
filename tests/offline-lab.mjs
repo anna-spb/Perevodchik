@@ -139,7 +139,8 @@ async function openPage(store, workerBehaviour) {
   assert.equal(createJournal(store).interrupted(), null);
   const titles = [...p.doc.querySelectorAll('button.cand')].map(b => b.textContent);
   assert.ok(titles[0].startsWith('Сохранить модель в память сайта'), 'первая кнопка — сохранить модель');
-  assert.ok(/из памяти сайта: 2 потока, перевод по словам/.test(titles[1]), 'первым запуском идёт 2 потока из памяти сайта');
+  assert.ok(titles.some(t => /Удалить из памяти сайта всё лишнее/.test(t)));
+  assert.ok(/из памяти сайта: 1 поток, обычный вывод/.test(titles.filter(t => /^Hy-MT3|^Запасной/.test(t))[0]), 'первым запуском идёт самый осторожный вариант');
   assert.ok(!titles.some(t => /видеочип|Qwen|Gemma|Замер/.test(t)), 'лишних кнопок нет');
 }
 
