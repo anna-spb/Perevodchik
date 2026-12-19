@@ -5,7 +5,7 @@ import { createJournal, fmtMB, summarize, isNoise } from './journal.mjs';
 import { PHRASES, checkMeaning } from './phrases.mjs';
 import { hyPrompt, maxTokensFor, cleanOut } from './prompts.mjs';
 
-export const VERSION = '19 дек, 21:45';
+export const VERSION = '19 дек, 22:05';
 const J = createJournal(localStorage);
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -283,10 +283,19 @@ async function cleanStorage() {
   try {
     const rows = await storageReport(); const gone = [];
     for (const r of rows) {
-      if (r.where === 'кэш' && !r.app) { await caches.delete(r.name); gone.push(r.name + ' ' + r.mb + ' МБ'); }
-      if (r.where === 'файлы движка' && !r.hy && r.key) { const { CacheManager } = await import('../vendor/wllama-4.1.0/index.js'); await new CacheManager().delete(r.key); gone.push(r.name + ' ' + r.mb + ' МБ'); }
+      if (r.where === 'кэш' && !r.app) {
+        step('Удаляю кэш', r.name + ', ' + r.mb + ' МБ');
+        try { const ok = await caches.delete(r.name); note('Кэш ' + r.name, ok ? 'удалён' : 'браузер ответил: такого нет'); if (ok) gone.push(r.name + ' ' + r.mb + ' МБ'); }
+        catch (e) { J.error('Кэш ' + r.name + ' не удалился', e.message || String(e)); }
+      }
+      if (r.where === 'файлы движка' && !r.hy && r.key) {
+        step('Удаляю файл движка', r.name + ', ' + r.mb + ' МБ');
+        try { const { CacheManager } = await import('../vendor/wllama-4.1.0/index.js'); const cm = new CacheManager(); await cm.delete(r.key); const left = await cm.getSize(r.key); note('Файл ' + r.name, left < 0 ? 'удалён' : 'остался, ' + Math.round(left / 1048576) + ' МБ'); if (left < 0) gone.push(r.name + ' ' + r.mb + ' МБ'); }
+        catch (e) { J.error('Файл ' + r.name + ' не удалился', e.message || String(e)); }
+      }
     }
-    note('Удалено из памяти сайта', gone.join(', ') || 'нечего'); setStatus(gone.length ? 'Удалено: ' + gone.join(', ') : 'Лишнего нет');
+    note('Удалено из памяти сайта', gone.join(', ') || 'нечего');
+    setStatus(gone.length ? 'Удалено: ' + gone.join(', ') + '. Строка «Всего занято» в Safari обновляется с опозданием.' : 'Удалять нечего: в списке только Hy-MT3 и файлы приложения');
     await showStorage(); await showSiteModel();
   } catch (e) { fail('Очистка', e.message); } finally { busy = false; setButtons(false); renderJournal(); }
 }
