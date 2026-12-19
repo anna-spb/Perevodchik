@@ -68,6 +68,10 @@ async function openPage(store, workerBehaviour) {
   Object.defineProperty(globalThis, 'localStorage', { value: store, configurable: true, writable: true });
   globalThis.Worker = w.Worker; globalThis.matchMedia = () => ({ matches: false });
   const lab = await import('../offline/lab.mjs?' + Math.random());
+  // Кнопки ONNX-моделей со страницы убраны (на айфоне не грузятся), но путь через Worker проверяем тестовыми кнопками.
+  lab.CANDIDATES.push(
+    { id: 't-m2m', kind: 'tf', title: 'TEST M2M100', note: '', cfg: { task: 'translation', model: 'Xenova/m2m100_418M', dtype: 'q8', device: 'wasm', src: 'he', tgt: 'ru' } },
+    { id: 't-nllb', kind: 'tf', title: 'TEST NLLB-200', note: '', cfg: { task: 'translation', model: 'Xenova/nllb-200-distilled-600M', dtype: 'q8', device: 'wasm', src: 'heb_Hebr', tgt: 'rus_Cyrl' } });
   await lab.init();
   return { w, doc: w.document, workers, lab };
 }
@@ -89,7 +93,7 @@ async function openPage(store, workerBehaviour) {
   });
   assert.match(p.doc.getElementById('env').textContent, /iOS 27 \(по версии Safari\)/);
   assert.match(p.doc.getElementById('env').textContent, /WebGPU: есть \(apple common-3\), буфер до 1024 МБ, f16/);
-  const btn = [...p.doc.querySelectorAll('button.cand')].find(b => /M2M100/.test(b.textContent));
+  const btn = [...p.doc.querySelectorAll('button.cand')].find(b => /TEST M2M100/.test(b.textContent));
   btn.click();
   for (let i = 0; i < 100 && !/Готово/.test(p.doc.getElementById('status').textContent); i++) await sleep(20);
   assert.match(p.doc.getElementById('status').textContent, /Готово: 10 фраз, в среднем 0\.9 с/);
@@ -107,7 +111,7 @@ async function openPage(store, workerBehaviour) {
   const p = await openPage(store, (wk) => {
     wk.onsend = (m) => { if (m.type === 'load') setTimeout(() => wk.onmessage({ data: { type: 'step', stage: 'Файл готов onnx/decoder_model_merged_quantized.onnx', info: '476 МБ' } }), 2); /* дальше тишина: вкладку «убили» */ };
   });
-  [...p.doc.querySelectorAll('button.cand')].find(b => /NLLB/.test(b.textContent)).click();
+  [...p.doc.querySelectorAll('button.cand')].find(b => /TEST NLLB/.test(b.textContent)).click();
   await sleep(100);
   assert.equal(p.doc.getElementById('stay').hidden, false, 'во время проверки видна просьба не уходить');
   Object.defineProperty(p.doc, 'visibilityState', { value: 'hidden', configurable: true });
@@ -117,7 +121,7 @@ async function openPage(store, workerBehaviour) {
   const banner = again.doc.getElementById('crash');
   assert.equal(banner.hidden, false);
   assert.match(banner.textContent, /Последний начатый шаг: Файл готов onnx\/decoder_model_merged_quantized\.onnx \(476 МБ\)/);
-  assert.match(banner.textContent, /NLLB-200/);
+  assert.match(banner.textContent, /TEST NLLB-200/);
   assert.match(banner.textContent, /была в другом приложении/);
   assert.match(createJournal(store).text(), /Ушла со страницы посреди проверки/);
   assert.match(createJournal(store).text(), /страница была скрыта/);
@@ -129,10 +133,14 @@ async function openPage(store, workerBehaviour) {
 {
   const store = new MemStore();
   const p = await openPage(store, () => {});
-  [...p.doc.querySelectorAll('button.cand')].find(b => /видеочипе \(WebGPU\)/.test(b.textContent) && /Hy-MT3/.test(b.textContent)).click();
+  [...p.doc.querySelectorAll('button.cand')].find(b => /Запасной: Hy-MT3 из файла/.test(b.textContent)).click();
   await sleep(20);
   assert.match(p.doc.getElementById('status').textContent, /Сначала выбери файл/);
   assert.equal(createJournal(store).interrupted(), null);
+  const titles = [...p.doc.querySelectorAll('button.cand')].map(b => b.textContent);
+  assert.ok(titles[0].startsWith('Сохранить модель в память сайта'), 'первая кнопка — сохранить модель');
+  assert.ok(/из памяти сайта: 2 потока, перевод по словам/.test(titles[1]), 'первым запуском идёт 2 потока из памяти сайта');
+  assert.ok(!titles.some(t => /видеочип|Qwen|Gemma|Замер/.test(t)), 'лишних кнопок нет');
 }
 
 // 4. Изоляция для потоков: регистрируем свой service worker только на fast.html и не уходим в бесконечные перезагрузки.

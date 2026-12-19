@@ -5,51 +5,20 @@ import { createJournal, fmtMB, summarize, isNoise } from './journal.mjs';
 import { PHRASES, checkMeaning } from './phrases.mjs';
 import { hyPrompt, maxTokensFor, cleanOut } from './prompts.mjs';
 
-export const VERSION = '19 дек, 20:50';
+export const VERSION = '19 дек, 21:20';
 const J = createJournal(localStorage);
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 export const CANDIDATES = [
-  { id: 'probe', kind: 'probe', title: 'Замер: сколько памяти Safari даёт WASM (с настоящим заполнением)', note: 'Наращивает память по 64 МБ и заполняет её несжимаемым шумом, каждый шаг в журнале. Если вкладка сбросится — последний шаг и есть предел.' },
-  { id: 'hymt-t2', kind: 'gguf', gpu: false, fast: true, stream: true, prompt: 'official', needIso: true, title: 'Hy-MT3 быстро: 2 потока, перевод по словам', note: 'Нужна страница fast.html (там включаются потоки). Перевод появляется по мере генерации, ответ ограничен длиной фразы.',
+  { id: 'site-t2', kind: 'gguf', site: true, gpu: false, fast: true, stream: true, prompt: 'plain', title: 'Hy-MT3 из памяти сайта: 2 потока, перевод по словам', note: 'Файл не выбирать: модель берётся из памяти сайта (сначала один раз нажми «Сохранить модель в память сайта»). Читается прямо в движок, без промежуточных копий. Для fast.html.',
     params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 2 } },
-  { id: 'hymt-t4', kind: 'gguf', gpu: false, fast: true, stream: true, prompt: 'official', needIso: true, title: 'Hy-MT3 быстро: 4 потока', note: 'То же, но 4 потока. Покажет, есть ли выигрыш от лишних ядер.',
-    params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 4 } },
-  { id: 'hymt-t2-gpu8', kind: 'gguf', gpu: true, fast: true, stream: true, prompt: 'official', needIso: true, title: 'Hy-MT3: 2 потока + 8 слоёв на видеочипе', note: 'Четверть слоёв на видеочип, остальное на процессоре. Памяти почти столько же, сколько у одной копии.',
-    params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 8, token_embd_on_gpu: false, warmup: false, n_threads: 2 } },
-  { id: 'hymt-t2-gloss', kind: 'gguf', gpu: false, fast: true, stream: true, prompt: 'glossary', needIso: true, title: 'Hy-MT3: 2 потока + глоссарий (деплой, прод, релиз)', note: 'В промпт добавляются только термины, которые есть во фразе. Проверяем, лечит ли это «развертывание» и «освобождение».',
+  { id: 'site-t2-gloss', kind: 'gguf', site: true, gpu: false, fast: true, stream: true, prompt: 'glossary', title: 'Hy-MT3 из памяти сайта: 2 потока + глоссарий', note: 'То же плюс деплой, прод, релиз в промпте, только если слово есть во фразе.',
     params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 2 } },
-  { id: 'qwen06', kind: 'gguf', url: 'https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q8_0.gguf', sizeNote: '639 МБ', gpu: false, fast: true, stream: true, prompt: 'qwen', needIso: true,
-    title: 'Для сравнения: лёгкая Qwen3 0.6B (2 потока)', note: 'Скачает один раз 639 МБ. Втрое меньше Hy-MT3, значит быстрее, но это не переводчик, а общая модель — иврит у неё, скорее всего, хуже. Проверяем честно.',
-    params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 2 } },
-  { id: 'hymt-1t', kind: 'gguf', gpu: false, fast: true, stream: true, prompt: 'official', lab: true, title: 'Hy-MT3 надёжно: 1 поток, перевод по словам', note: 'Как запуск, который у тебя сработал, плюс перевод по словам, короткий ответ и замер памяти в журнале. Работает и на этой странице, и на обычной.',
-    params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 1 } },
-  { id: 'hymt-1t-gloss', kind: 'gguf', gpu: false, fast: true, stream: true, prompt: 'glossary', lab: true, title: 'Hy-MT3 надёжно: 1 поток + глоссарий', note: 'То же, плюс деплой, прод, релиз в промпте, только если слово есть во фразе.',
-    params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 1 } },
-  { id: 'hymt-t2-cap', kind: 'gguf', gpu: false, fast: true, stream: true, prompt: 'official', lab: true, maxMB: 1792, needIso: true, title: 'Hy-MT3: 2 потока, общая память ограничена 1,8 ГБ', note: 'Проверка догадки: в режиме потоков движок заказывает у Safari общую память на 4 ГБ, а на айфонах это известная причина сбросов. Здесь заказ 1,8 ГБ.',
-    params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 2 } },
-  { id: 'hymt-cpu', kind: 'gguf', gpu: false, title: 'Hy-MT3 на процессоре, одна копия весов', note: 'Веса читаются из файла кусками по 32 МБ прямо в память движка (≈1,3 ГБ), рабочая память маленькая. По замеру вкладке дают ≈2,2 ГБ — должно влезть. Будет медленнее видеочипа.',
+  { id: 'hymt-cpu', kind: 'gguf', gpu: false, title: 'Запасной: Hy-MT3 из файла (как сработало в 17:45)', note: 'Нужно выбрать файл в рамке. Ровно тот запуск, что перевёл 10 из 10: на fast.html идёт в 2 потока, на обычной странице в один. Без перевода по словам.',
     params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false } },
-  { id: 'hymt-gpu', kind: 'gguf', gpu: true, title: 'Hy-MT3 из твоего файла, на видеочипе (WebGPU)', note: 'Ничего не скачивает: файл GGUF берётся из «Файлов». Веса уходят в видеопамять, а не в память WASM.',
-    params: { n_ctx: 512, n_batch: 128, n_gpu_layers: 999 } },
-  { id: 'hymt-gpu-lite', kind: 'gguf', gpu: true, title: 'Hy-MT3 на видеочипе, облегчённо', note: 'Меньше рабочей памяти: короткий контекст, маленькие пачки, без прогрева, таблица слов на процессоре.',
-    params: { n_ctx: 256, n_batch: 32, n_ubatch: 32, n_gpu_layers: 999, token_embd_on_gpu: false, warmup: false } },
-  { id: 'hymt-gpu-half', kind: 'gguf', gpu: true, title: 'Hy-MT3: половина на видеочипе, половина на процессоре', note: 'Делит веса пополам между видеопамятью и памятью WASM — проверяем, кто из двух упирается.',
-    params: { n_ctx: 256, n_batch: 32, n_ubatch: 32, n_gpu_layers: 12, token_embd_on_gpu: false, warmup: false } },
-  { id: 'm2m', kind: 'tf', title: 'M2M100 418M — прямо иврит→русский', note: 'Скачает один раз ≈630 МБ. Самая лёгкая из прямых моделей, качество скромное.',
-    cfg: { task: 'translation', model: 'Xenova/m2m100_418M', dtype: 'q8', device: 'wasm', src: 'he', tgt: 'ru' } },
-  { id: 'm2m-lean', kind: 'tf', title: 'M2M100 экономно (меньше копий в памяти)', note: 'Те же файлы из кэша. Без оптимизации графа и без запаса памяти у движка — пик загрузки ниже.',
-    cfg: { task: 'translation', model: 'Xenova/m2m100_418M', dtype: 'q8', device: 'wasm', src: 'he', tgt: 'ru',
-      sessionOptions: { graphOptimizationLevel: 'disabled', enableCpuMemArena: false, enableMemPattern: false, extra: { session: { disable_prepacking: '1' } } } } },
-  { id: 'm2m-gpu', kind: 'tf', title: 'M2M100 на видеочипе (WebGPU)', note: 'Скачает другие файлы, ≈730 МБ. Веса уходят в видеопамять.',
-    cfg: { task: 'translation', model: 'Xenova/m2m100_418M', dtype: 'q4f16', device: 'webgpu', src: 'he', tgt: 'ru',
-      sessionOptions: { enableCpuMemArena: false, enableMemPattern: false } } },
-  { id: 'nllb', kind: 'tf', title: 'NLLB-200 600M — прямо иврит→русский', note: 'Скачает один раз ≈900 МБ. Модель Meta для перевода, без английского посредника.',
-    cfg: { task: 'translation', model: 'Xenova/nllb-200-distilled-600M', dtype: 'q8', device: 'wasm', src: 'heb_Hebr', tgt: 'rus_Cyrl' } },
-  { id: 'gemma', kind: 'tf', title: 'Gemma 3 1B на видеочипе (WebGPU)', note: 'Скачает один раз ≈770 МБ. Маленькая языковая модель, иврит у неё слабый — проверяем для сравнения.',
-    cfg: { task: 'text-generation', model: 'onnx-community/gemma-3-1b-it-ONNX', dtype: 'q4f16', device: 'webgpu',
-      prompt: 'Translate the following Hebrew text into Russian. Output only the Russian translation, nothing else.' } },
+  { id: 'site-1t', kind: 'gguf', site: true, gpu: false, fast: true, stream: true, prompt: 'plain', title: 'Hy-MT3 из памяти сайта: 1 поток, перевод по словам', note: 'Для обычной страницы offline-test.html, без потоков.',
+    params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 1 } },
 ];
 
 let busy = false, worker = null, wll = null, heartbeat = null;
@@ -123,7 +92,7 @@ async function run(c) {
   busy = true; setButtons(true);
   $('results').innerHTML = '';
   let file = null;
-  if (c.kind === 'gguf' && !c.url) {
+  if (c.kind === 'gguf' && !c.url && !c.site) {
     file = $('gguf').files && $('gguf').files[0];
     if (!file) { busy = false; setButtons(false); setStatus('Сначала выбери файл .gguf кнопкой выше', true); return; }
   }
@@ -191,7 +160,7 @@ function runTf(c) {
 }
 
 async function runGguf(c, file) {
-  step('Загружаю движок wllama 4.1.0', c.url ? 'модель по ссылке ' + c.url : 'файл ' + file.name + ', ' + fmtMB(file.size));
+  step('Загружаю движок wllama 4.1.0', c.url ? 'модель по ссылке ' + c.url : c.site ? 'модель из памяти сайта' : 'файл ' + file.name + ', ' + fmtMB(file.size));
   // c.lab: копия движка с замером памяти WASM в журнале ('[heap] ...') и ограничением общей памяти потоков.
   globalThis.LAB_MAX_MB = c.maxMB || 4096;
   const { Wllama } = await import(c.lab ? '../vendor/wllama-4.1.0/index-lab.js' : '../vendor/wllama-4.1.0/index.js');
@@ -208,7 +177,7 @@ async function runGguf(c, file) {
   // Сообщения движка уровня INFO (размеры буферов, слои на видеочипе) приходят как debug — пишем и их.
   wll = new Wllama({ default: base + 'wllama.wasm' }, { logger: { debug: pass('log'), log: pass('log'), warn: pass('warn'), error: pass('error') } });
   wll.setCompat({ wasm: base + 'compat/wllama.wasm' });
-  step('Гружу модель в движок', (c.gpu ? 'на видеочип' : 'на процессор') + ', ' + (file ? fmtMB(file.size) : c.sizeNote) + ', ' + JSON.stringify(c.params));
+  step('Гружу модель в движок', (c.gpu ? 'на видеочип' : 'на процессор') + ', ' + (file ? fmtMB(file.size) : c.site ? 'из памяти сайта' : c.sizeNote) + ', ' + JSON.stringify(c.params));
   const t0 = performance.now();
   if (c.url) {
     let shown = 0;
@@ -216,6 +185,13 @@ async function runGguf(c, file) {
       setStatus('Скачиваю модель: ' + fmtMB(loaded) + ' из ' + fmtMB(total) + ' (один раз)');
       if (loaded - shown > 50 * 1048576) { shown = loaded; J.step('Скачано', fmtMB(loaded) + ' из ' + fmtMB(total)); }
     } }, c.params));
+  } else if (c.site) {
+    const { CacheManager } = await import('../vendor/wllama-4.1.0/index.js');
+    step('Открываю модель из памяти сайта', SITE_URL);
+    const blob = await new CacheManager().open(SITE_URL);
+    if (!blob) throw new Error('модели нет в памяти сайта — сначала выбери файл и нажми «Сохранить модель в память сайта»');
+    note('Модель из памяти сайта', fmtMB(blob.size));
+    await wll.loadModel([blob], Object.assign({ log_level: 2 }, c.params));
   } else await wll.loadModel([file], Object.assign({ log_level: 2 }, c.params));
   const loadMs = performance.now() - t0;
   step('Модель загружена', (loadMs / 1000).toFixed(1) + ' с');
@@ -250,6 +226,40 @@ async function runGguf(c, file) {
     if (addRow(i, PHRASES[i], out, ms, firstMs)) bad++;
   }
   summary(times, bad, loadMs);
+}
+
+// Своя «ссылка» для файла из «Файлов»: под ней модель лежит в памяти сайта (OPFS) у движка wllama.
+// Из OPFS движок читает веса прямо в свою память, без кусков-копий в JavaScript.
+export const SITE_URL = 'https://local.perevodchik/Hy-MT3-1.8B-Q4_K_M.gguf';
+
+async function saveToSite() {
+  if (busy) return;
+  const file = $('gguf').files && $('gguf').files[0];
+  if (!file) { setStatus('Сначала выбери файл .gguf в рамке выше', true); return; }
+  busy = true; setButtons(true);
+  try {
+    const { CacheManager } = await import('../vendor/wllama-4.1.0/index.js');
+    const cm = new CacheManager();
+    const key = await cm.getNameFromURL(SITE_URL);
+    step('Сохраняю модель в память сайта', file.name + ', ' + fmtMB(file.size));
+    let done = 0, shown = 0;
+    const counter = new TransformStream({ transform(chunk, ctl) { done += chunk.byteLength; if (done - shown > 64 * 1048576) { shown = done; setStatus('Сохраняю в память сайта: ' + fmtMB(done) + ' из ' + fmtMB(file.size)); J.alive(); } ctl.enqueue(chunk); } });
+    await cm.write(key, file.stream().pipeThrough(counter), { etag: '', originalSize: file.size, originalURL: SITE_URL });
+    const size = await cm.getSize(key);
+    if (size !== file.size) throw new Error('сохранилось ' + fmtMB(size) + ' вместо ' + fmtMB(file.size));
+    note('Модель в памяти сайта', fmtMB(size)); setStatus('Готово: модель лежит в памяти сайта (' + fmtMB(size) + '). Файл больше выбирать не нужно.');
+    await showSiteModel();
+  } catch (e) { fail('Не сохранилось', e.message || String(e)); }
+  finally { busy = false; setButtons(false); renderJournal(); }
+}
+
+async function showSiteModel() {
+  try {
+    const { CacheManager } = await import('../vendor/wllama-4.1.0/index.js');
+    const cm = new CacheManager();
+    const size = await cm.getSize(await cm.getNameFromURL(SITE_URL));
+    $('sitemodel').textContent = size > 0 ? 'В памяти сайта: Hy-MT3, ' + fmtMB(size) : 'В памяти сайта модели пока нет';
+  } catch (e) { $('sitemodel').textContent = 'Память сайта недоступна: ' + e.message; }
 }
 
 export function fillNoise(u32, seed) { // xorshift32: быстро и не сжимается
@@ -338,6 +348,8 @@ export async function init() {
     d.querySelector('button').onclick = () => run(c);
     list.appendChild(d);
   }
+  $('save').onclick = saveToSite;
+  showSiteModel();
   $('share').onclick = () => shareJournal(false);
   $('shareLast').onclick = () => shareJournal(true);
   $('copySum').onclick = async () => { const t = summarize(J.entries(), false); try { await navigator.clipboard.writeText(t); setStatus('Сводка всех запусков скопирована'); } catch { $('dump').hidden = false; $('dump').value = t; $('dump').select(); } };
