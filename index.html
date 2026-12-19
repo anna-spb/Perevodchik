@@ -96,7 +96,7 @@ details{font-size:15px}
 <script>
 {
 const $ = s => document.querySelector(s);
-const VER = '19 дек, 16:21'; $('#ver').textContent = VER;
+const VER = '19 дек, 16:35'; $('#ver').textContent = VER;
 const ls = { get: k => { try { return localStorage.getItem(k); } catch (_) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (_) {} } };
 const API = 'https://generativelanguage.googleapis.com/v1beta/';
 const logEl = $('#log'), st = $('#st'), go = $('#go'), lvl = $('#lvl i');
@@ -138,10 +138,15 @@ const verOf = n => { const m = n.match(/gemini-(\d+)(?:\.(\d+))?/); return m ? (
 const isLite = n => /lite/.test(n);
 const tier = n => isLite(n) ? 2 : /-pro\b/.test(n) ? 0 : 1;
 function sortNames(names) { return names.slice().sort((a, b) => (isLite(a) - isLite(b)) || (verOf(b) - verOf(a)) || (tier(a) - tier(b)) || (/preview/.test(a) - /preview/.test(b)) || a.length - b.length || (a < b ? -1 : 1)); }
+// For text translation: proven Flash first (newest first), then models with unknown names, then Pro (slow), Lite last.
+function trOrder(list) {
+  const fl = list.filter(m => /flash/.test(m) && !isLite(m)), lite = list.filter(isLite), pro = list.filter(m => /-pro\b/.test(m) && !fl.includes(m) && !lite.includes(m));
+  return fl.concat(list.filter(m => !fl.includes(m) && !lite.includes(m) && !pro.includes(m)), pro, lite);
+}
 function rankModels(list) {
   const ok = list.filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
     .map(m => String(m.name || '').replace(/^models\//, ''))
-    .filter(n => /^gemini-/.test(n) && !/(tts|image|live|audio|embed|robotics|computer|veo|imagen|translate)/.test(n));
+    .filter(n => /^gemini-/.test(n) && !/(tts|image|live|audio|embed|robotics|computer|veo|imagen|translate|transcri|native|speech|aqa)/.test(n));
   return sortNames(ok);
 }
 // Asks every model of the key one tiny question and remembers which answer for free.
@@ -167,7 +172,7 @@ async function probeModels(all) {
   ls.set('gm-ok', JSON.stringify(okm)); ls.set('gm-bad', JSON.stringify(bad)); ls.set('gm-usage', JSON.stringify(usage));
   if (first) {
     if (!ls.get('gm-pin') || !okm[model]) { model = first; ls.set('gm-model', model); }
-    if (!ls.get('gm-tpin') || !okm[tmodel]) { tmodel = first; ls.set('gm-tmodel', tmodel); }
+    if (!ls.get('gm-tpin') || !okm[tmodel]) { tmodel = trOrder(models).find(m => okm[m]) || first; ls.set('gm-tmodel', tmodel); }
   }
   fillModels();
   return first;
@@ -181,7 +186,7 @@ function fillModels() {
     sel.value = cur;
   }
   if (!models.includes(model)) { model = models[0] || ''; }
-  if (!models.includes(tmodel)) { tmodel = model; }
+  if (!models.includes(tmodel)) { tmodel = trOrder(models).find(m => okm[m]) || trOrder(models)[0] || ''; }
   if ($('#model')) $('#model').value = model; if ($('#tmodel')) $('#tmodel').value = tmodel;
   ls.set('gm-model', model); ls.set('gm-tmodel', tmodel);
 }
@@ -213,9 +218,9 @@ $('#savek').onclick = async () => {
   catch (e) { say('Ключ не подошёл: ' + e.message, true); }
 };
 fillModels();
-if (ls.get('gm-rank') !== '6' && key && models.length) { usage.out = {}; bad = {}; models = sortNames(models); ls.set('gm-models', JSON.stringify(models)); fillModels();
+if (ls.get('gm-rank') !== '7' && key && models.length) { usage.out = {}; bad = {}; models = sortNames(models); ls.set('gm-models', JSON.stringify(models)); fillModels();
   loadModels().catch(() => {}).then(() => probeModels(true)).then(m => { if (m) say('Проверила модели ключа. Звук: ' + model + ', перевод: ' + tmodel + '. Поменять можно в настройках.'); }); }
-ls.set('gm-rank', '6');
+ls.set('gm-rank', '7'); // 7: speech-only models (transcribe and the like) never translate text
 function showUsage() { const parts = Object.entries(usage.n).map(([m, n]) => m + ': ' + n); $('#usage').textContent = parts.length ? 'Запросов сегодня: ' + parts.join(', ') : ''; }
 showUsage();
 
@@ -228,7 +233,7 @@ function draw() {
   logEl.innerHTML = '';
   for (const e of entries) {
     const d = document.createElement('div'); d.className = 'e' + (e.sum ? ' sum' : '');
-    const r = document.createElement('div'); r.className = e.wait ? 'ru wait' : 'ru'; r.textContent = e.wait ? (e.draft ? e.draft + ' …' : 'перевожу…') : e.ru;
+    const r = document.createElement('div'); r.className = e.wait ? 'ru wait' : 'ru'; r.textContent = e.wait ? (e.paused ? (e.draft ? e.draft + ' … ' : '') + '(перевод на паузе: Google перегружен)' : e.draft ? e.draft + ' …' : 'перевожу…') : e.ru;
     if (e.ms !== undefined && !e.wait) { const t = document.createElement('span'); t.className = 'ms'; t.textContent = '⏱ ' + (e.ms / 1000).toFixed(1) + ' с'; r.append(t); }
     d.append(r);
     if (e.he && e.lang !== 'ru') { const h = document.createElement('div'); h.className = 'he'; h.dir = 'auto'; h.textContent = e.he; d.append(h); }
@@ -412,7 +417,7 @@ function trPrompt() {
     'Слова-паразиты и повторы (כאילו, יעני, נו, אז, בעצם в роли паразита, like, you know) выкидывай. ' +
     'IT-термины передавай так, как их говорят русские айтишники (тесты, автоматизация, агент, промпт, релиз, баг, пайплайн). Имена людей и названия продуктов не переводи. ' +
     'Строки распознаны машиной и могут содержать ошибки распознавания: если слово явно не вписывается, выбери смысл, который подходит по контексту разговора, но не добавляй того, чего в строке нет. Место с (?) оставь как (?).' +
-    (mode() === 'stream' ? '\nСтроки распознаны прямо на телефоне моделью, которая знает только иврит: в них нет знаков препинания, английские слова и термины могут быть записаны ивритскими буквами (דיפלוי = deploy, פרודקשן = production), а русская или английская речь превращается в бессмысленный набор ивритских слов. Строку, в которой нет смысла, переведи как «(неразборчиво)», ничего не выдумывай. Отрицания, числа, время и даты передавай точно.' : '') +
+    (mode() === 'stream' ? '\nСтроки распознаны прямо на телефоне моделью, которая знает только иврит: в них нет знаков препинания, английские слова и термины могут быть записаны ивритскими буквами (דיפלוי = deploy, פרודקשן = production), а русская или английская речь превращается в бессмысленный набор ивритских слов. Если часть строки бессмысленна (музыка, шум, чужой язык), переведи то, что понятно, а непонятное место отметь «…»; «(неразборчиво)» пиши, только если смысла нет во всей строке. Ничего не выдумывай. Отрицания, числа, время и даты передавай точно.' : '') +
     (topic() ? '\nО чём встреча: ' + topic() : '') + (g ? '\nГлоссарий встречи:\n' + g : '');
 }
 function sysPrompt() { return trPrompt(); }
@@ -431,7 +436,7 @@ function markOut(m) { usage.out[m] = 1; ls.set('gm-usage', JSON.stringify(usage)
 const busyUntil = {}; // model -> time when Google's 'high demand' pause ends
 function free(m) { if (usage.day !== today()) { usage = { day: today(), n: {}, out: {} }; ls.set('gm-usage', JSON.stringify(usage)); } return !!m && !usage.out[m] && !bad[m] && !(busyUntil[m] > Date.now()); }
 // The pinned model if it can take a request now, otherwise the strongest free one that can.
-function usable(m) { return free(m) ? m : (models.find(x => x !== m && okm[x] && free(x)) || models.find(x => x !== m && free(x)) || null); }
+function usable(m, t) { const L = t ? trOrder(models) : models; return free(m) ? m : (L.find(x => x !== m && okm[x] && free(x)) || L.find(x => x !== m && free(x)) || null); }
 function nextModel(cur) { cur = cur || model; return models.find(m => !usage.out[m] && !bad[m] && m !== cur && okm[m]) || models.find(m => !usage.out[m] && !bad[m] && m !== cur); }
 
 // Request shape ladder. Models differ in what they accept; on "invalid argument"
@@ -465,7 +470,7 @@ async function callGemini(m, parts, json, signal) { // json: false, or a spec {s
     }
     const err = new Error(errText(j, r.status)); err.status = r.status;
     const ri = ((j.error && j.error.details) || []).find(d => d.retryDelay); if (ri) err.retry = parseFloat(ri.retryDelay) || 0;
-    err.daily = /per ?day|PerDay|daily/i.test(JSON.stringify(j.error || ''));
+    err.daily = /per ?day|PerDay|daily/i.test(JSON.stringify(j.error || '')); err.zero = /limit:\s*0\b/.test(JSON.stringify(j.error || ''));
     if (r.status !== 400 || /api key/i.test(err.message)) throw err;
     lastErr = err; // 400: try a simpler request shape
   }
@@ -514,7 +519,7 @@ async function ask(parts, spec, limit, gap) {
   const end = Date.now() + (limit || (isT ? 25000 : 40000));
   let last = null, tries = 0, forced = false;
   while (Date.now() < end - 1500) {
-    let m = usable(pinned());
+    let m = usable(pinned(), isT);
     if (!m) { // every model is paused or out
       if (!models.some(x => !usage.out[x] && !bad[x])) { say('Бесплатный лимит на сегодня кончился у всех моделей. Он обнуляется в 10:00 по Израилю.', true); const e = new Error('лимит кончился'); e.final = true; throw e; }
       const soon = models.filter(x => !usage.out[x] && !bad[x]).sort((x, y) => (busyUntil[x] || 0) - (busyUntil[y] || 0))[0];
@@ -535,11 +540,12 @@ async function ask(parts, spec, limit, gap) {
       logErr(what, m, (e.status ? 'HTTP ' + e.status + ': ' : '') + (e.name === 'AbortError' ? 'не ответила за ' + Math.round((isT ? 8000 : 15000) / 1000) + ' с' : String(e.message || e)));
       const overloaded = e.status >= 500 || /high demand|overloaded|unavailable|try again later/i.test(e.message || '');
       if (e.name === 'AbortError' || overloaded) busyUntil[m] = Date.now() + (overloaded ? 180000 : 120000); // switch at once, come back later
+      else if (e.status === 429 && e.zero) { bad[m] = 'paid'; ls.set('gm-bad', JSON.stringify(bad)); fillModels(); }
       else if (e.status === 429) { if (e.daily) { markOut(m); fillModels(); } else busyUntil[m] = Date.now() + Math.max(5, e.retry || 20) * 1000; }
       else if (e.badModel) { bad[m] = 'err'; ls.set('gm-bad', JSON.stringify(bad)); fillModels(); }
       else if (e.status === 400 || e.status === 403 || e.status === 401) { say('Ошибка Gemini: ' + e.message, true); throw e; }
       else { busyUntil[m] = Date.now() + 15000; } // network hiccup on this model: try another one now
-      const nx = usable(pinned());
+      const nx = usable(pinned(), isT);
       say(what + ': ' + m + ' ' + (e.name === 'AbortError' ? 'не ответила за ' + Math.round(Math.min(isT ? 8 : 15, left / 1000)) + ' с' : '— ' + shortErr(e)) + (nx ? '. Беру ' + nx + '.' : '.'), true);
     } finally { clearTimeout(to); }
   }
@@ -576,7 +582,6 @@ async function transcribeNext() {
 
 // Step 2: words -> Russian, all waiting lines in one request, with the conversation before them.
 async function translateWaiting() {
-  if (mode() === 'stream') { const m = usable(tmodel), w = m ? (nextAt[m] || 0) - Date.now() : 0; if (w > 0) await sleep(Math.min(w, 1500)); } // lines that end meanwhile go in the same request
   const now = Date.now(), todo = entries.filter(e => e.wait && !(e.nextTry > now)).slice(0, 6);
   if (!todo.length) return;
   const first = entries.indexOf(todo[0]);
@@ -585,12 +590,14 @@ async function translateWaiting() {
     'Переведи ' + (todo.length > 1 ? 'эти строки (их ' + todo.length + ')' : 'эту строку') + ':\n' + todo.map((e, i) => (i + 1) + '. ' + e.he).join('\n');
   draw();
   try {
-    const ru = parseRu(await ask([{ text }], TR, 0, mode() === 'stream' ? 900 : 0), todo.length);
-    todo.forEach((e, i) => { if (!e.wait) return; e.ru = ru[i] || '(?)'; delete e.wait; delete e.draft; if (e.end) { e.ms = Math.max(0, performance.now() - e.end); delete e.end; streamStat.ms.push(e.ms); } });
+    const ru = parseRu(mode() === 'stream' ? await fastAsk([{ text }]) : await ask([{ text }], TR), todo.length);
+    if (gOver) { gOver = false; if (streamOn) say('Google снова отвечает, перевожу.'); }
+    todo.forEach((e, i) => { if (!e.wait) return; e.ru = ru[i] || '(?)'; delete e.wait; delete e.draft; delete e.paused; if (e.end) { e.ms = Math.max(0, performance.now() - e.end); delete e.end; streamStat.ms.push(e.ms); } });
     stat.tr++;
   } catch (e) {
     todo.forEach(x => { x.fails = (x.fails || 0) + 1;
-      if (x.fails >= 2 || e.final || [400, 401, 403].includes(e.status)) { x.ru = x.draft ? x.draft + ' (черновик; чистовой перевод не пришёл)' : '(перевод не пришёл: ' + e.message + ')'; delete x.wait; delete x.nextTry; delete x.draft; delete x.end; } else x.nextTry = Date.now() + (mode() === 'stream' ? 1500 : 5000); });
+      if (e.overload && mode() === 'stream') { x.paused = 1; if (x.fails < 12) { x.nextTry = Date.now() + 4000; return; } }
+      if (x.fails >= (mode() === 'stream' ? 3 : 2) || e.final || e.overload || [400, 401, 403].includes(e.status)) { x.ru = x.draft ? x.draft + ' (черновик; чистовой перевод не пришёл)' : '(перевод не пришёл: ' + e.message + ')'; delete x.wait; delete x.nextTry; delete x.draft; delete x.end; delete x.paused; } else x.nextTry = Date.now() + (mode() === 'stream' ? 1500 : 5000); });
   }
   showStat(); persist(); draw();
 }
@@ -739,6 +746,51 @@ setInterval(() => { // a worker that went quiet says so instead of hanging silen
   const q = Math.round((Date.now() - asrLastMsg) / 1000);
   if (q >= 30) asrShow('Распознавание молчит уже ' + q + ' с. Последний шаг: ' + (asrStep || 'запуск движка') + '. Если так и висит, пришли мне скрин этого места.', 'busy');
 }, 5000);
+// Translation of finished lines in stream mode. Free Gemini models often answer 503 "high demand" or
+// go silent; waiting 8 s on each in turn made lines late. So: ask the best free model, and if it has not
+// answered within 1.5 s ask the next one too; the first answer wins and the other request is cancelled.
+let gOver = false;
+function noteFail(m, e) {
+  stat.err++; stat.lastErr = 'Перевод, ' + m + ': ' + shortErr(e);
+  logErr('Перевод', m, (e.status ? 'HTTP ' + e.status + ': ' : '') + (e.name === 'AbortError' ? 'не ответила вовремя' : String(e.message || e)));
+  const over = e.status >= 500 || /high demand|overloaded|unavailable|try again later/i.test(e.message || '');
+  if (e.status === 429 && e.zero) { bad[m] = 'paid'; ls.set('gm-bad', JSON.stringify(bad)); fillModels(); }
+  else if (e.status === 429) { if (e.daily) { markOut(m); fillModels(); } else busyUntil[m] = Date.now() + Math.max(5, e.retry || 20) * 1000; }
+  else if (e.name === 'AbortError' || over) busyUntil[m] = Date.now() + 45000;
+  else if (e.badModel) { bad[m] = 'err'; ls.set('gm-bad', JSON.stringify(bad)); fillModels(); }
+  else if (e.status === 400 || e.status === 401 || e.status === 403) e.final = true;
+  else busyUntil[m] = Date.now() + 15000;
+  showStreamStat();
+}
+function raceModels(list, parts, hedge, per) {
+  return new Promise(resolve => {
+    let done = false, idx = 0, pending = 0, lastErr = null; const acs = [];
+    const launch = () => {
+      if (done || idx >= list.length) return;
+      const m = list[idx++], ac = new AbortController(), to = setTimeout(() => ac.abort(), per); acs.push(ac); pending++;
+      callGemini(m, parts, TR, ac.signal).then(t => { if (done) return; done = true; acs.forEach(a => a.abort()); resolve({ t, m }); },
+        e => { if (done) return; noteFail(m, e); lastErr = e; pending--; if (e.final) { done = true; acs.forEach(a => a.abort()); resolve({ err: e }); return; }
+          if (idx < list.length) launch(); else if (!pending) resolve({ err: lastErr }); })
+        .finally(() => clearTimeout(to));
+    };
+    launch(); setTimeout(launch, hedge);
+  });
+}
+async function fastAsk(parts, limit) {
+  const end = Date.now() + (limit || 14000), tried = new Set(); let lastErr = null;
+  while (Date.now() < end - 1000) {
+    const order = [tmodel].concat(trOrder(models)).filter((m, i, a) => m && a.indexOf(m) === i && free(m) && !tried.has(m) && (okm[m] || m === tmodel));
+    if (!order.length) break;
+    const pair = order.slice(0, 2); pair.forEach(m => tried.add(m));
+    const r = await raceModels(pair, parts, 1500, Math.min(6000, end - Date.now()));
+    if (r.t !== undefined) { used.tr = r.m; showStreamStat(); return r.t; }
+    lastErr = r.err; if (lastErr && lastErr.final) throw lastErr;
+  }
+  gOver = true; draft.pauseUntil = Date.now() + 45000; // drafts would only add load now
+  if (streamOn) say('Google перегружен, перевод на паузе. Иврит продолжаю, перевод догонит, когда Google ответит.', true);
+  const e = new Error(lastErr ? shortErr(lastErr) : 'все бесплатные модели заняты'); e.overload = true; throw e;
+}
+
 function asrWorker() {
   if (asr) return asr;
   asr = new Worker('asr-worker.js');
@@ -789,7 +841,9 @@ function onPcm(f) {
   preBuf.push(f); preLen += f.length; // said before the recognizer was ready: keep the last 20 s
   while (preLen > 16000 * 20) preLen -= preBuf.shift().length;
 }
+let stopping = null;
 async function streamStart() {
+  if (stopping) { go.disabled = true; say('Дописываю прошлую запись…'); await stopping; go.disabled = false; }
   streamOn = running = true; go.textContent = 'Стоп'; go.className = 'on';
   partial = ''; phraseNo = 0; resetDraft(); preBuf = []; preLen = 0; stat.lastErr = ''; used.tr = '';
   Object.assign(streamStat, { phrases: 0, rtf: 0, drafts: 0, draftHits: 0, ms: [] }); showStreamStat();
@@ -829,13 +883,17 @@ function stopMic() {
   try { lock && lock.release(); } catch (_) {}
   node = proc = src = stream = ctx = lock = null; lvl.style.width = '0';
 }
-async function streamStop() {
-  if (!streamOn) return;
+function streamStop() {
+  if (!streamOn) return stopping;
   streamOn = running = false; go.textContent = 'Слушать'; go.className = 'main';
+  stopping = streamStopRun().finally(() => { stopping = null; });
+  return stopping;
+}
+async function streamStopRun() {
   if (node) await new Promise(r => { flushed = r; try { node.port.postMessage('flush'); } catch (_) { r(); } setTimeout(r, 400); }); // the last 0.1 s of sound
   stopMic(); preBuf = []; preLen = 0;
   if (asrLive && asr) { asrLive = false; await new Promise(r => { finishedCb = r; asr.postMessage({ type: 'finish' }); setTimeout(r, 6000); }); }
-  asrLive = false; partial = ''; resetDraft(); showPartial();
+  partial = ''; resetDraft(); showPartial();
   if (startedAt) { const min = Math.round((Date.now() - startedAt) / 60000); if (st.className !== 'bad') say('Остановлено. Слушала ' + min + ' мин.'); startedAt = 0; }
   showStreamStat();
 }
@@ -845,10 +903,7 @@ function onFinal(text) {
   partial = '';
   const e = { he: text, ru: '', wait: 1, t: Date.now(), end: performance.now(), no };
   streamStat.phrases++;
-  if (draft.no === no && draft.ru) {
-    if (normHe(draft.src) === normHe(text)) { e.ru = draft.ru; e.ms = 0; delete e.wait; delete e.end; streamStat.draftHits++; streamStat.ms.push(0); }
-    else e.draft = draft.ru;
-  }
+  if (draft.no === no && draft.ru) e.draft = draft.ru; // shown faded until the final translation comes
   resetDraft(true);
   if (!key && e.wait) { e.ru = '(перевода нет: в этом окне не вставлен ключ Gemini)'; delete e.wait; delete e.end; }
   entries.push(e); persist(); showPartial(); draw(); showStreamStat();
@@ -858,16 +913,12 @@ function resetDraft(keepBusy) { draft.src = ''; draft.ru = ''; draft.no = -1; if
 function onDraft(no, srcText, ru) {
   if (!ru) return;
   const e = entries.find(x => x.no === no && x.wait && x.end); // the phrase already ended while the draft was on its way
-  if (e) {
-    if (normHe(srcText) === normHe(e.he)) { e.ru = ru; e.ms = Math.max(0, performance.now() - e.end); streamStat.ms.push(e.ms); delete e.wait; delete e.end; delete e.draft; streamStat.draftHits++; persist(); draw(); showStreamStat(); }
-    else if (!e.draft) { e.draft = ru; draw(); }
-    return;
-  }
+  if (e) { if (!e.draft) { e.draft = ru; draw(); } return; } // a draft never replaces the final translation
   if (no === phraseNo && partial) { draft.no = no; draft.src = srcText; draft.ru = ru; showPartial(); }
 }
 function draftModel() {
   const ok = m => m && okm[m] && free(m) && !((nextAt[m] || 0) > Date.now());
-  return models.find(m => m !== tmodel && /flash/.test(m) && !/pro/.test(m) && ok(m)) || (ok(tmodel) ? tmodel : null);
+  return trOrder(models).find(m => m !== tmodel && /flash/.test(m) && ok(m)) || (ok(tmodel) ? tmodel : null);
 }
 function maybeDraft() {
   const gap = (+$('#draft').value || 0) * 1000;
@@ -883,13 +934,13 @@ function maybeDraft() {
   const prev = entries.filter(e => !e.sum && e.he && e.ru && !e.wait).slice(-6);
   const text = (prev.length ? 'Что говорили перед этим (для понимания, заново не переводи):\n' + prev.map(e => e.he + '\n→ ' + e.ru).join('\n') + '\n\n' : '') +
     'Человек ещё говорит, это начало его фразы. Переведи только то, что уже сказано, не додумывай продолжение:\n1. ' + src;
-  const ac = new AbortController(), to = setTimeout(() => ac.abort(), 6000);
+  const ac = new AbortController(), to = setTimeout(() => ac.abort(), 4000);
   callGemini(m, [{ text }], TR, ac.signal)
     .then(t => { streamStat.drafts++; onDraft(no, src, parseRu(t, 1)[0]); })
     .catch(e => {
       if (e.status === 429) { if (e.daily) { markOut(m); fillModels(); } else busyUntil[m] = Date.now() + Math.max(5, e.retry || 20) * 1000; draft.pauseUntil = Date.now() + 30000; }
-      else if (e.status >= 500 || e.name === 'AbortError') busyUntil[m] = Date.now() + 60000;
-      logErr('Черновик', m, (e.status ? 'HTTP ' + e.status + ': ' : '') + (e.name === 'AbortError' ? 'не ответила за 6 с' : String(e.message || e)));
+      else if (e.status >= 500 || e.name === 'AbortError') { busyUntil[m] = Date.now() + 45000; draft.pauseUntil = Date.now() + 20000; }
+      logErr('Черновик', m, (e.status ? 'HTTP ' + e.status + ': ' : '') + (e.name === 'AbortError' ? 'не ответила за 4 с' : String(e.message || e)));
     })
     .finally(() => { clearTimeout(to); draft.busy = false; showStreamStat(); if (streamOn) maybeDraft(); });
 }
@@ -908,7 +959,7 @@ function showStreamStat() {
   u.textContent = 'Иврит распознаёт телефон' + (streamStat.rtf ? ' (тратит ' + Math.round(streamStat.rtf * 100) + '% времени речи' + (streamStat.rtf > 0.9 ? ', НЕ успевает' : '') + ')' : '') +
     '. Перевод: ' + (key ? (used.tr || tmodel || '—') : 'нет ключа') + '. Фраз: ' + streamStat.phrases +
     (avg !== null ? '; русский после конца фразы: в среднем ' + avg.toFixed(1) + ' с, последняя ' + (ms[ms.length - 1] / 1000).toFixed(1) + ' с' : '') +
-    (streamStat.drafts ? '; черновиков ' + streamStat.drafts + (streamStat.draftHits ? ', совпали с концом фразы ' + streamStat.draftHits : '') : '') +
+    (streamStat.drafts ? '; черновиков ' + streamStat.drafts : '') + (gOver ? '; Google перегружен, перевод на паузе' : '') +
     (stat.lastErr ? '. Последняя ошибка: ' + stat.lastErr : '') + '.';
 }
 $('#draft').value = ls.get('st-draft') || '3'; $('#draft').onchange = () => ls.set('st-draft', $('#draft').value);
@@ -957,7 +1008,7 @@ $('#errcopy').onclick = () => { const t = 'Журнал ошибок перев�
   if (navigator.clipboard) navigator.clipboard.writeText(t).then(() => say('Журнал скопирован, вставь его в чат.'), () => say('Не скопировалось.', true)); else say('Копирование тут не работает.', true); };
 $('#errclear').onclick = () => { errLog = []; ls.set('gm-errlog', '[]'); showErrLog(); say('Журнал ошибок очищен.'); };
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
-window.__t = { streamT, stat, errLog: () => errLog, errLines, parseSegs, langOf, used, nextAt, asrLoop, trLoop, ask, parseHe, parseRu, ASR, TR, asrPrompt, trPrompt, translateWaiting, liveSetup, liveFrame, get ws() { return ws; }, setMode(v) { $('#mode').value = v; }, start, stopUi, rankModels, encodeWav, joinWavs, downsample, parseOut, onFrame, cut, queue, pump, get entries() { return entries; }, get model() { return model; }, set model(v) { model = v; }, loadVad, vadReset, vadFrame, get vadChain() { return vadChain; }, VAD_P, VAD_MIN, busyUntil, usable, get tmodel() { return tmodel; }, set tmodel(v) { tmodel = v; }, get okm() { return okm; }, probeModels, fillModels, set key(v) { key = v; }, set models(v) { models = v; }, usage: () => usage, get bad() { return bad; }, setRunning(v) { running = v; }, setRate(v) { rate = v; } };
+window.__t = { streamT, busyClear() { for (const k in busyUntil) delete busyUntil[k]; }, stat, errLog: () => errLog, errLines, parseSegs, langOf, used, nextAt, asrLoop, trLoop, ask, parseHe, parseRu, ASR, TR, asrPrompt, trPrompt, translateWaiting, liveSetup, liveFrame, get ws() { return ws; }, setMode(v) { $('#mode').value = v; }, start, stopUi, rankModels, encodeWav, joinWavs, downsample, parseOut, onFrame, cut, queue, pump, get entries() { return entries; }, get model() { return model; }, set model(v) { model = v; }, loadVad, vadReset, vadFrame, get vadChain() { return vadChain; }, VAD_P, VAD_MIN, busyUntil, usable, get tmodel() { return tmodel; }, set tmodel(v) { tmodel = v; }, get okm() { return okm; }, probeModels, fillModels, set key(v) { key = v; }, set models(v) { models = v; }, usage: () => usage, get bad() { return bad; }, setRunning(v) { running = v; }, setRate(v) { rate = v; } };
 }
 </script>
 </body>
