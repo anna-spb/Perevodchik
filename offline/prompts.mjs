@@ -14,6 +14,7 @@ export function termsFor(he, glossary = GLOSSARY) {
 }
 
 export function hyPrompt(he, mode = 'plain') {
+  if (mode === 'qwen') return 'Translate the following Hebrew text into Russian. Output only the Russian translation, nothing else. /no_think\n\n' + he;
   if (mode === 'plain') return 'Translate the following text into Russian.\n\n' + he;
   const tail = 'Translate the following text into Russian. Note that you should only output the translated result without any additional explanation:\n\n' + he;
   if (mode === 'glossary') {
@@ -25,3 +26,6 @@ export function hyPrompt(he, mode = 'plain') {
 
 // Ограничение длины ответа по длине фразы: русский обычно 1–2 токена на слово.
 export function maxTokensFor(he) { return Math.max(24, Math.min(128, Math.round(he.length * 1.4))); }
+
+// Qwen3 даже с /no_think оставляет пустой блок <think></think> — убираем.
+export function cleanOut(s) { return String(s || '').replace(/<think>[\s\S]*?<\/think>/g, '').trim(); }

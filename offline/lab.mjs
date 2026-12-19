@@ -3,9 +3,9 @@
 // поэтому, если iOS сбросит вкладку, после перезагрузки видно, на каком шаге это случилось.
 import { createJournal, fmtMB } from './journal.mjs';
 import { PHRASES, checkMeaning } from './phrases.mjs';
-import { hyPrompt, maxTokensFor } from './prompts.mjs';
+import { hyPrompt, maxTokensFor, cleanOut } from './prompts.mjs';
 
-export const VERSION = '19 дек, 19:50';
+export const VERSION = '19 дек, 20:05';
 const J = createJournal(localStorage);
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -19,6 +19,9 @@ export const CANDIDATES = [
   { id: 'hymt-t2-gpu8', kind: 'gguf', gpu: true, fast: true, stream: true, prompt: 'official', needIso: true, title: 'Hy-MT3: 2 потока + 8 слоёв на видеочипе', note: 'Четверть слоёв на видеочип, остальное на процессоре. Памяти почти столько же, сколько у одной копии.',
     params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 8, token_embd_on_gpu: false, warmup: false, n_threads: 2 } },
   { id: 'hymt-t2-gloss', kind: 'gguf', gpu: false, fast: true, stream: true, prompt: 'glossary', needIso: true, title: 'Hy-MT3: 2 потока + глоссарий (деплой, прод, релиз)', note: 'В промпт добавляются только термины, которые есть во фразе. Проверяем, лечит ли это «развертывание» и «освобождение».',
+    params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 2 } },
+  { id: 'qwen06', kind: 'gguf', url: 'https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q8_0.gguf', sizeNote: '639 МБ', gpu: false, fast: true, stream: true, prompt: 'qwen', needIso: true,
+    title: 'Для сравнения: лёгкая Qwen3 0.6B (2 потока)', note: 'Скачает один раз 639 МБ. Втрое меньше Hy-MT3, значит быстрее, но это не переводчик, а общая модель — иврит у неё, скорее всего, хуже. Проверяем честно.',
     params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 2 } },
   { id: 'hymt-cpu', kind: 'gguf', gpu: false, title: 'Hy-MT3 на процессоре, одна копия весов', note: 'Веса читаются из файла кусками по 32 МБ прямо в память движка (≈1,3 ГБ), рабочая память маленькая. По замеру вкладке дают ≈2,2 ГБ — должно влезть. Будет медленнее видеочипа.',
     params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false } },
@@ -114,7 +117,7 @@ async function run(c) {
   busy = true; setButtons(true);
   $('results').innerHTML = '';
   let file = null;
-  if (c.kind === 'gguf') {
+  if (c.kind === 'gguf' && !c.url) {
     file = $('gguf').files && $('gguf').files[0];
     if (!file) { busy = false; setButtons(false); setStatus('Сначала выбери файл .gguf кнопкой выше', true); return; }
   }
@@ -182,7 +185,7 @@ function runTf(c) {
 }
 
 async function runGguf(c, file) {
-  step('Загружаю движок wllama 4.1.0', 'файл ' + file.name + ', ' + fmtMB(file.size));
+  step('Загружаю движок wllama 4.1.0', c.url ? 'модель по ссылке ' + c.url : 'файл ' + file.name + ', ' + fmtMB(file.size));
   const { Wllama } = await import('../vendor/wllama-4.1.0/index.js');
   const base = new URL('../vendor/wllama-4.1.0/', import.meta.url).href;
   let nativeLines = 0;
@@ -196,9 +199,15 @@ async function runGguf(c, file) {
   // Сообщения движка уровня INFO (размеры буферов, слои на видеочипе) приходят как debug — пишем и их.
   wll = new Wllama({ default: base + 'wllama.wasm' }, { logger: { debug: pass('log'), log: pass('log'), warn: pass('warn'), error: pass('error') } });
   wll.setCompat({ wasm: base + 'compat/wllama.wasm' });
-  step('Гружу модель в движок', (c.gpu ? 'на видеочип' : 'на процессор') + ', ' + fmtMB(file.size) + ', ' + JSON.stringify(c.params));
+  step('Гружу модель в движок', (c.gpu ? 'на видеочип' : 'на процессор') + ', ' + (file ? fmtMB(file.size) : c.sizeNote) + ', ' + JSON.stringify(c.params));
   const t0 = performance.now();
-  await wll.loadModel([file], Object.assign({ log_level: 2 }, c.params));
+  if (c.url) {
+    let shown = 0;
+    await wll.loadModelFromUrl(c.url, Object.assign({ log_level: 2, useCache: true, progressCallback: ({ loaded, total }) => {
+      setStatus('Скачиваю модель: ' + fmtMB(loaded) + ' из ' + fmtMB(total) + ' (один раз)');
+      if (loaded - shown > 50 * 1048576) { shown = loaded; J.step('Скачано', fmtMB(loaded) + ' из ' + fmtMB(total)); }
+    } }, c.params));
+  } else await wll.loadModel([file], Object.assign({ log_level: 2 }, c.params));
   const loadMs = performance.now() - t0;
   step('Модель загружена', (loadMs / 1000).toFixed(1) + ' с');
   const times = []; let bad = 0;
@@ -225,7 +234,7 @@ async function runGguf(c, file) {
       out = (r && r.choices && r.choices[0] && r.choices[0].message && r.choices[0].message.content || '');
       usage = r && r.usage;
     }
-    out = out.trim();
+    out = cleanOut(out);
     const ms = performance.now() - t1; times.push(ms);
     const tok = usage ? usage.completion_tokens : nTok;
     note('Скорость фразы ' + (i + 1), (firstMs !== null ? 'первое слово через ' + (firstMs / 1000).toFixed(1) + ' с, ' : '') + (usage ? 'промпт ' + usage.prompt_tokens + ' ток., ' : '') + 'ответ ' + tok + ' ток., ' + (tok && ms ? (tok / ((ms - (firstMs || 0)) / 1000)).toFixed(1) + ' ток/с' : ''));
