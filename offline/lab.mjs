@@ -6,12 +6,14 @@ import { PHRASES, checkMeaning } from './phrases.mjs';
 import { hyPrompt, maxTokensFor, cleanOut } from './prompts.mjs';
 import { inventory, describe, cleanup, probeAccounting } from './storage.mjs';
 
-export const VERSION = '20 дек, 00:15';
+export const VERSION = '20 дек, 00:25';
 const J = createJournal(localStorage);
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 export const CANDIDATES = [
+  { id: 'e-1900', variant: 'E (как в 19:00)', kind: 'gguf', gpu: false, read: { sync: true }, engine: 'index-read-2315.js', title: 'E как в 19:00: Hy-MT3, синхронное чтение файла', note: 'Нужно выбрать файл в рамке. Ровно тот движок и те настройки, что у E в 19:00 (5 из 7 дошли до конца): копия движка из той версии, один поток.',
+    params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 1 } },
   { id: 'site-retry', kind: 'gguf', site: true, gpu: false, retry: 10, pulseMs: 250, title: 'Hy-MT3 из памяти сайта: сама повторяет загрузку до 10 раз', note: 'Файл не выбирать: модель берётся из памяти сайта (сначала один раз нажми «Сохранить модель в память сайта»). Если вкладка оборвётся на загрузке, после перезапуска страница сама начнёт загрузку снова, до 10 попыток. Ничего не нажимай, просто жди на странице.',
     params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 1 } },
   { id: 'ab-b2', variant: 'B2', kind: 'gguf', gpu: false, read: { chunkMB: 4, yieldMs: 0, progress: true }, pulseMs: 250, title: 'B2: Hy-MT3, чтение без мусора + точный замер', note: 'Нужно выбрать файл в рамке. Файл читается кусками по 4 МБ в один и тот же буфер (без горы выброшенных кусков в памяти), журнал как в E2.',
@@ -229,7 +231,7 @@ async function runGguf(c, file) {
   if (c.warm) await warmUp(c.warm);
   // Свои копии движка грузим с ?v=версия: сервис-воркер приложения отдаёт vendor/ из кэша навсегда, и без метки телефон берёт старую копию.
   const V = '?v=' + encodeURIComponent(VERSION);
-  const { Wllama } = await import(c.lab ? '../vendor/wllama-4.1.0/index-lab.js' + V : c.read ? '../vendor/wllama-4.1.0/index-read.js' + V : '../vendor/wllama-4.1.0/index.js');
+  const { Wllama } = await import(c.engine ? '../vendor/wllama-4.1.0/' + c.engine + V : c.lab ? '../vendor/wllama-4.1.0/index-lab.js' + V : c.read ? '../vendor/wllama-4.1.0/index-read.js' + V : '../vendor/wllama-4.1.0/index.js');
   const base = new URL('../vendor/wllama-4.1.0/', import.meta.url).href;
   let nativeLines = 0;
   const pass = (kind) => (...a) => {

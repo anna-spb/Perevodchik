@@ -141,7 +141,7 @@ async function openPage(store, workerBehaviour) {
   const titles = [...p.doc.querySelectorAll('button.cand')].map(b => b.textContent);
   assert.ok(titles[0].startsWith('Сохранить модель в память сайта'), 'первая кнопка — сохранить модель');
   assert.ok(titles.some(t => /Удалить лишнее, Hy-MT3 оставить/.test(t)) && titles.some(t => /вместе с сохранённой Hy-MT3/.test(t)));
-  assert.ok(/из памяти сайта: сама повторяет загрузку до 10 раз/.test(titles.filter(t => /^Hy-MT3|^Запасной/.test(t))[0]), 'первым запуском идёт загрузка с повторами');
+  assert.ok(/^E как в 19:00/.test(titles.filter(t => !/^Сохранить|^Удалить|^Остановить|^Проверить/.test(t))[0]), 'первым запуском идёт E как в 19:00');
   assert.ok(!titles.some(t => /видеочип|Qwen|Gemma|Замер/.test(t)), 'лишних кнопок нет');
 }
 
@@ -283,6 +283,8 @@ async function openPage(store, workerBehaviour) {
   assert.equal(crashStreak(E.slice(0, 2), t + 100000), 0);
   assert.equal(crashStreak(E, t + 3600000), 0);
   const lab = await import('../offline/lab.mjs');
+  assert.equal(lab.CANDIDATES[0].id, 'e-1900'); assert.equal(lab.CANDIDATES[0].engine, 'index-read-2315.js');
+  lab.CANDIDATES.shift();
   assert.equal(lab.CANDIDATES[0].id, 'site-retry'); assert.equal(lab.CANDIDATES[0].retry, 10);
   lab.CANDIDATES.shift();
   const ids = lab.CANDIDATES.map(c => c.id);
