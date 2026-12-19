@@ -88,13 +88,13 @@ export function summarize(entries, onlyLast = false) {
     else if (/^Фраза \d+$/.test(e.s)) cur.phrases.push(e.s.replace('Фраза ', '') + ') ' + e.i);
     else if (/^Скорость фразы/.test(e.s)) cur.speed.push(e.i);
     else if (e.s === 'движок' && /\[heap\] (\d+)/.test(e.i || '')) cur.heap = Math.max(cur.heap, +RegExp.$1);
-    else if (e.k === 'error' || /Multithread enabled|Изоляция|Потоков нет|^Учёт места|^Вывод|^Очистка|^После очистки|^Память сайта/.test((e.s || '') + ' ' + (e.i || ''))) cur.notes.push(e.s + (e.i ? ': ' + e.i : ''));
+    else if (e.k === 'error' || /Multithread enabled|Изоляция|Потоков нет|^Учёт места|^Вывод|\[read\]|^Прогрев/.test((e.s || '') + ' ' + (e.i || ''))) cur.notes.push(e.s + (e.i ? ': ' + e.i : ''));
   }
   const pad = n => String(n).padStart(2, '0');
   const ts = t => { const d = new Date(t); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
   const pick = onlyLast ? runs.slice(-1) : runs;
   return pick.map(r => [
-    '■ ' + r.name + ' (' + ts(r.t) + ', версия ' + (r.env.version || '?') + ', потоки: ' + (r.env.isolated ? 'есть' : 'нет') + ')',
+    '■ ' + r.name + ' (' + ts(r.t) + ', версия ' + (r.env.version || '?') + ', потоки: ' + (r.env.isolated ? 'есть' : 'нет') + (r.env.attempt ? ', попытка подряд ' + r.env.attempt : '') + ')',
     r.load ? 'загрузка: ' + r.load : '',
     r.crash ? '‼ оборвался: ' + r.crash : (r.end ? 'итог: ' + r.end : 'не закончен'),
     r.heap ? 'память WASM до ' + r.heap + ' МБ' : '',
@@ -105,3 +105,21 @@ export function summarize(entries, onlyLast = false) {
 }
 
 export function fmtMB(bytes) { return bytes == null || isNaN(bytes) ? '?' : (bytes / 1048576).toFixed(bytes < 10485760 ? 1 : 0) + ' МБ'; }
+
+// Сколько запусков подряд перед этим оборвались (только за последние 20 минут): «попытка подряд N» = это число + 1.
+export function crashStreak(entries, now = Date.now()) {
+  const runs = []; let cur = null;
+  for (const e of entries) {
+    if (e.k === 'run' && /^Запуск: /.test(e.s)) { cur = { t: e.t, end: false, crash: false }; runs.push(cur); continue; }
+    if (!cur) continue;
+    if (e.k === 'crash') cur.crash = true;
+    if (e.k === 'run' && /^Конец: /.test(e.s)) cur.end = true;
+  }
+  let n = 0;
+  for (let i = runs.length - 1; i >= 0; i--) {
+    const r = runs[i];
+    if (now - r.t > 20 * 60000) break;
+    if (r.crash && !r.end) n++; else break;
+  }
+  return n;
+}

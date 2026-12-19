@@ -14,7 +14,7 @@ https://anna-spb.github.io/Perevodchik/offline-test.html
 Сторонний код в vendor/ (без изменений, из npm):
 - transformers.js 4.3.2 (`@huggingface/transformers`, Apache-2.0) — грузится на телефоне с cdn.jsdelivr.net (dist/transformers.js), в репозиторий не положен: GitHub-проверка секретов приняла имя класса в нём за ключ Mistral
 - onnxruntime-web 1.31.0-dev.20260914-8d85527a0 (MIT) — `ort-wasm-simd-threaded.asyncify.{mjs,wasm}`
-- wllama 4.1.0 (`@wllama/wllama`, MIT) — `index.js`, `wllama.wasm`; `index-lab.js` — копия `index.js` с журналом размера памяти WASM и ограничением общей памяти потоков (правки помечены `[perevodchik lab]`); compat-сборка из `@wllama/wllama-compat` 4.1.0 — `compat/wllama.wasm`
+- wllama 4.1.0 (`@wllama/wllama`, MIT) — `index.js`, `wllama.wasm`; `index-lab.js` — копия `index.js` с журналом размера памяти WASM и ограничением общей памяти потоков (правки помечены `[perevodchik lab]`); `index-read.js` — копия `index.js`, где воркер сам читает файл модели кусками по 4 МБ в один буфер (правка помечена `[perevodchik read]`, варианты B–D); compat-сборка из `@wllama/wllama-compat` 4.1.0 — `compat/wllama.wasm`
 
 Модели качаются с huggingface.co на телефоне (в репозитории их нет):
 Xenova/m2m100_418M (MIT), Xenova/nllb-200-distilled-600M (CC BY-NC 4.0, только личное некоммерческое),

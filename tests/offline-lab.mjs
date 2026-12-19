@@ -241,5 +241,19 @@ async function openPage(store, workerBehaviour) {
   assert.match(d, /файлов нет/); assert.match(d, /баз нет/); assert.match(d, /ещё 1411 МБ, которых страница не видит/);
 }
 
+
+{ // попытка подряд: считаем оборванные запуски подряд за 20 минут
+  const { crashStreak } = await import('../offline/journal.mjs');
+  const t = 1e12; const run = (dt) => ({ k: 'run', s: 'Запуск: X', t: t + dt });
+  const E = [run(0), { k: 'run', s: 'Конец: X', t: t + 1 }, run(60000), { k: 'crash', s: 'Прошлый запуск оборвался на шаге: Y', t: t + 70000 }, run(80000), { k: 'crash', s: 'Прошлый…', t: t + 90000 }];
+  assert.equal(crashStreak(E, t + 100000), 2);
+  assert.equal(crashStreak(E.slice(0, 2), t + 100000), 0);
+  assert.equal(crashStreak(E, t + 3600000), 0);
+  const lab = await import('../offline/lab.mjs');
+  const ids = lab.CANDIDATES.map(c => c.id);
+  assert.deepEqual(ids.slice(0, 4), ['ab-a', 'ab-b', 'ab-c', 'ab-d']);
+  assert.ok(!lab.CANDIDATES[0].read && lab.CANDIDATES[1].read && lab.CANDIDATES[2].quiet && lab.CANDIDATES[3].warm);
+}
+
 console.log('offline-lab: все проверки прошли');
 process.exit(0);

@@ -1,17 +1,25 @@
 // Проверка офлайн-перевода иврит → русский прямо в Safari на айфоне.
 // Главное здесь — журнал: каждый шаг пишется в localStorage ДО начала,
 // поэтому, если iOS сбросит вкладку, после перезагрузки видно, на каком шаге это случилось.
-import { createJournal, fmtMB, summarize, isNoise } from './journal.mjs';
+import { createJournal, fmtMB, summarize, isNoise, crashStreak } from './journal.mjs';
 import { PHRASES, checkMeaning } from './phrases.mjs';
 import { hyPrompt, maxTokensFor, cleanOut } from './prompts.mjs';
 import { inventory, describe, cleanup, probeAccounting } from './storage.mjs';
 
-export const VERSION = '19 дек, 22:45';
+export const VERSION = '19 дек, 23:05';
 const J = createJournal(localStorage);
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 export const CANDIDATES = [
+  { id: 'ab-a', variant: 'A', kind: 'gguf', gpu: false, title: 'A: Hy-MT3 как сейчас (контроль)', note: 'Нужно выбрать файл в рамке. Один поток, обычное чтение файла движком. С ним сравниваем B, C и D.',
+    params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 1 } },
+  { id: 'ab-b', variant: 'B', kind: 'gguf', gpu: false, read: { chunkMB: 4, yieldMs: 0 }, title: 'B: Hy-MT3, чтение файла без мусора', note: 'То же, что A, но файл читается кусками по 4 МБ в один и тот же буфер, с паузой между кусками.',
+    params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 1 } },
+  { id: 'ab-c', variant: 'C', kind: 'gguf', gpu: false, read: { chunkMB: 4, yieldMs: 0 }, quiet: true, title: 'C: Hy-MT3, как B + лёгкая страница', note: 'То же, что B, и журнал во время запуска не рисуется на странице (пишется только в память). Переводы появятся как обычно.',
+    params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 1 } },
+  { id: 'ab-d', variant: 'D', kind: 'gguf', gpu: false, read: { chunkMB: 4, yieldMs: 0 }, quiet: true, warm: 1600, title: 'D: Hy-MT3, как C + прогрев памяти', note: 'Сначала занимаю и отпускаю 1,6 ГБ, чтобы телефон заранее освободил память, потом загрузка как в C.',
+    params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 1 } },
   { id: 'site-1t-plain', kind: 'gguf', site: true, settle: 3000, gpu: false, title: 'Hy-MT3 из памяти сайта: 1 поток, обычный вывод', note: 'Самый осторожный вариант: один поток, перевод целой строкой, как в первом удачном запуске (17:18). После загрузки 3 секунды паузы, чтобы браузер убрал мусор.',
     params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 1 } },
   { id: 'hymt-cpu', kind: 'gguf', gpu: false, title: 'Запасной: Hy-MT3 из файла (как сработало в 17:45)', note: 'Нужно выбрать файл в рамке. Ровно тот запуск, что перевёл 10 из 10: на fast.html идёт в 2 потока, на обычной странице в один. Без перевода по словам.',
@@ -66,7 +74,8 @@ function envText(e) {
 }
 
 // ---------- журнал на экране ----------
-function renderJournal() { $('journal').textContent = J.text().split('\n').slice(-80).join('\n'); $('journal').scrollTop = 1e9; }
+let quiet = false; // вариант C: во время запуска журнал на страницу не рисуем, только в localStorage
+function renderJournal() { if (quiet) return; $('journal').textContent = J.text().split('\n').slice(-80).join('\n'); $('journal').scrollTop = 1e9; }
 function step(stage, info) { J.step(stage, info); setStatus(stage + (info ? ' — ' + (typeof info === 'string' ? info : JSON.stringify(info)) : '')); renderJournal(); }
 function note(stage, info) { J.note(stage, info); renderJournal(); }
 function fail(stage, info) { J.error(stage, info); setStatus('✖ ' + stage + ': ' + info, true); renderJournal(); }
@@ -99,7 +108,9 @@ async function run(c) {
   }
   if (c.needIso && !globalThis.crossOriginIsolated) note('Потоков нет', 'страница без изоляции — движок пойдёт в один поток; для потоков открой offline/fast.html');
   const env = await snapshotEnv();
-  J.startRun(c.title, Object.assign({ version: VERSION }, env, file ? { file: file.name, fileMB: Math.round(file.size / 1048576) } : {}));
+  const attempt = crashStreak(J.entries()) + 1;
+  J.startRun(c.title, Object.assign({ version: VERSION, attempt }, env, file ? { file: file.name, fileMB: Math.round(file.size / 1048576) } : {}));
+  quiet = !!c.quiet;
   heartbeat = setInterval(() => J.alive(document.visibilityState === 'visible'), 2000);
   $('stay').hidden = false;
   try { const p = await navigator.storage.persist(); note('Хранилище закреплено', String(p)); } catch {}
@@ -111,7 +122,7 @@ async function run(c) {
     fail('Остановилось', (err && (err.message || err)) + '');
     J.finish({ error: String(err && err.message || err) });
   } finally {
-    clearInterval(heartbeat); heartbeat = null; $('stay').hidden = true;
+    clearInterval(heartbeat); heartbeat = null; $('stay').hidden = true; quiet = false;
     if (worker) { worker.terminate(); worker = null; }
     if (wll) { try { await wll.exit(); } catch {} wll = null; }
     busy = false; setButtons(false); renderJournal();
@@ -160,11 +171,40 @@ function runTf(c) {
   });
 }
 
+// Вариант D: прогрев. Отдельный воркер занимает mb мегабайт настоящими (несжимаемыми) байтами и отпускает их,
+// чтобы iOS заранее выгнала из памяти чужое. Потом пауза, и только потом настоящая загрузка.
+const WARM_CODE = `onmessage = (e) => {
+  const want = e.data.mb, keep = []; let x = 2463534242, got = 0;
+  try {
+    while (got < want) {
+      const a = new Uint32Array(16 * 262144);
+      for (let i = 0; i < a.length; i++) { x ^= x << 13; x ^= x >>> 17; x ^= x << 5; a[i] = x >>> 0; }
+      keep.push(a); got += 64;
+      if (got % 256 === 0) postMessage({ got });
+    }
+  } catch (err) { postMessage({ got, err: String(err) }); }
+  keep.length = 0; postMessage({ got, done: true });
+};`;
+async function warmUp(mb) {
+  step('Прогрев памяти', 'занимаю ' + mb + ' МБ и отпускаю');
+  const w = new Worker(URL.createObjectURL(new Blob([WARM_CODE], { type: 'text/javascript' })));
+  await new Promise((res) => {
+    w.onmessage = (e) => { const m = e.data || {}; J.alive(); setStatus('Прогрев: ' + m.got + ' МБ'); if (m.err) note('Прогрев', 'остановился на ' + m.got + ' МБ: ' + m.err); if (m.done) res(); };
+    w.onerror = () => res();
+  });
+  w.terminate();
+  note('Прогрев', 'занято и отпущено ' + mb + ' МБ, жду 3 с');
+  await new Promise(r => setTimeout(r, 3000));
+}
+
 async function runGguf(c, file) {
   step('Загружаю движок wllama 4.1.0', c.url ? 'модель по ссылке ' + c.url : c.site ? 'модель из памяти сайта' : 'файл ' + file.name + ', ' + fmtMB(file.size));
   // c.lab: копия движка с замером памяти WASM в журнале ('[heap] ...') и ограничением общей памяти потоков.
   globalThis.LAB_MAX_MB = c.maxMB || 4096;
-  const { Wllama } = await import(c.lab ? '../vendor/wllama-4.1.0/index-lab.js' : '../vendor/wllama-4.1.0/index.js');
+  globalThis.LAB_READ = c.read || null;
+  if (c.read) note('Чтение файла', 'вариант ' + c.variant + ': воркер сам читает файл кусками по ' + c.read.chunkMB + ' МБ в один буфер, пауза между кусками');
+  if (c.warm) await warmUp(c.warm);
+  const { Wllama } = await import(c.lab ? '../vendor/wllama-4.1.0/index-lab.js' : c.read ? '../vendor/wllama-4.1.0/index-read.js' : '../vendor/wllama-4.1.0/index.js');
   const base = new URL('../vendor/wllama-4.1.0/', import.meta.url).href;
   let nativeLines = 0;
   const pass = (kind) => (...a) => {
