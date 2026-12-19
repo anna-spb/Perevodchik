@@ -63,7 +63,7 @@ async function openPage(store) {
   const store = new MemStore();
   const p = await openPage(store);
   const buttons = [...p.doc.querySelectorAll('button')].map(b => b.textContent);
-  assert.deepEqual(buttons, ['Hy-MT3: перевести 10 фраз (как в 19:00)', 'Hy-MT3: то же, но с паузами при загрузке', 'Отправить журнал', 'Скопировать сводку', 'Очистить журнал', 'Удалить модель из памяти сайта']);
+  assert.deepEqual(buttons, ['Hy-MT3: перевести 10 фраз (как в 19:00)', 'Hy-MT3: то же, но с паузой перед стартом', 'Отправить журнал', 'Скопировать сводку', 'Очистить журнал', 'Удалить модель из памяти сайта']);
   assert.match(p.doc.getElementById('env').textContent, /iOS 27 \(по версии Safari\)/);
   assert.match(p.doc.getElementById('ver').textContent, new RegExp(p.lab.VERSION));
   assert.equal(p.lab.RUN.engine, 'index-read-2315.js');
@@ -73,8 +73,8 @@ async function openPage(store) {
   const R2 = p.lab.RUN_PAUSE;
   assert.equal(R2.engine, 'index-read-pause.js');
   assert.deepEqual(R2.params, p.lab.RUN.params);
-  assert.equal(R2.read.sync, true); assert.equal(R2.read.pauseMs, 300); assert.equal(R2.read.pauseEveryMB, 32); assert.match(R2.read.pingUrl, /\/offline\/pause-ping\.txt$/);
-  assert.equal(R2.afterLoadPauseMs, 3000);
+  assert.deepEqual(Object.keys(R2.read), ['sync', 'pauseAtEndMs', 'pingUrl']); assert.equal(R2.read.sync, true); assert.equal(R2.read.pauseAtEndMs, 3000); assert.match(R2.read.pingUrl, /\/offline\/pause-ping\.txt$/);
+  assert.equal(R2.afterLoadPauseMs, undefined);
   p.doc.getElementById('run2').click();
   await sleep(20);
   assert.match(p.doc.getElementById('status').textContent, /Сначала выбери файл/);
@@ -173,18 +173,21 @@ async function openPage(store) {
   const g = f => JSON.parse(fs.readFileSync(new URL('../vendor/wllama-4.1.0/' + f, import.meta.url), 'utf8').match(/var LLAMA_CPP_WORKER_CODE = (".*");/)[1]);
   const a = g('index-read-2315.js').split('\n'), b = g('index-read-pause.js').split('\n');
   const left = [...b]; for (const line of a) { const k = left.indexOf(line); assert.ok(k >= 0, 'строка старого движка пропала: ' + line); left.splice(k, 1); }
-  assert.ok(left.every(l => /labPause|labSleep|\[perevodchik pause\]|^\s*(\/\/|\}|\{|if|try|let|const|while|msg|Atomics|labPause|return|n\+\+)/.test(l) || l.trim() === ''), 'добавлено только про паузу');
+  assert.ok(left.every(l => /labPause|labSleep|labAfterPause|\[perevodchik pause\]|^\s*(\/\/|\}|\{|if|try|let|const|while|msg|Atomics|return|n\+\+)/.test(l) || l.trim() === ''), 'добавлено только про паузу: ' + left.join(' / '));
   const outA = fs.readFileSync(new URL('../vendor/wllama-4.1.0/index-read-2315.js', import.meta.url), 'utf8').split('\n').filter(l => !l.startsWith('var LLAMA_CPP_WORKER_CODE'));
   const outB = fs.readFileSync(new URL('../vendor/wllama-4.1.0/index-read-pause.js', import.meta.url), 'utf8').split('\n').filter(l => !l.startsWith('var LLAMA_CPP_WORKER_CODE')).slice(1);
   assert.deepEqual(outB, outA, 'вне кода воркера копии одинаковы');
-  // запуск labPauseSync в Node: Atomics.wait работает, 32 МБ → одна пауза ≈ 300 мс
+  // запуск в Node: середина файла — без паузы; кусок, дошедший до конца файла, — пауза 3 с один раз
   const code = g('index-read-pause.js');
-  const body = code.slice(code.indexOf('let labPause = null;'), code.indexOf('// Called from EM_JS stub in cpp/wllama-patch.cpp. Without async read'));
-  const msgs = []; const selfObj = { LAB_READ: { sync: true, pauseMs: 300, pauseEveryMB: 32, pingUrl: 'x' } };
-  const fn = new Function('self', 'msg', 'performance', body + '; return labPauseSync;')(selfObj, (m) => msgs.push(m.args[0]), performance);
-  const t0 = performance.now(); fn(16 * 1048576); assert.ok(performance.now() - t0 < 50, 'до 32 МБ паузы нет'); fn(16 * 1048576);
-  const took = performance.now() - t0; assert.ok(took >= 280 && took < 1000, 'пауза 300 мс: ' + took);
-  assert.match(msgs[0], /Atomics\.wait работает/);
+  const body = code.slice(code.indexOf('const labPauseDone = {};'), code.indexOf('// Called from EM_JS stub in cpp/wllama-patch.cpp. Without async read'));
+  const msgs = []; const selfObj = { LAB_READ: { sync: true, pauseAtEndMs: 3000, pingUrl: 'x' } };
+  const fsFiles = { 'm.gguf': { size: 1000 } };
+  const fn = new Function('self', 'msg', 'performance', 'fsFiles', body + '; return labPauseAtEnd;')(selfObj, (m) => msgs.push(m.args[0]), performance, fsFiles);
+  let t0 = performance.now(); fn('m.gguf', 600); assert.ok(performance.now() - t0 < 50, 'середина файла — без паузы'); assert.equal(msgs.length, 0);
+  t0 = performance.now(); fn('m.gguf', 1000); const took = performance.now() - t0;
+  assert.ok(took >= 2900 && took < 4000, 'пауза 3 с: ' + took);
+  assert.equal(msgs[0], '[pause] Файл дочитан, жду 3 с'); assert.match(msgs[1], /^\[pause\] Пауза окончена: 3\.\d с, Atomics\.wait$/);
+  t0 = performance.now(); fn('m.gguf', 1000); assert.ok(performance.now() - t0 < 50, 'второй раз не ждёт'); assert.match(msgs[2], /после паузы движок ещё читает/);
 }
 
 console.log('offline-lab: все проверки прошли');

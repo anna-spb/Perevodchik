@@ -87,7 +87,7 @@ export function summarize(entries, onlyLast = false) {
     if (e.s === 'Модель загружена') cur.load = e.i;
     else if (/^Фраза \d+$/.test(e.s)) cur.phrases.push(e.s.replace('Фраза ', '') + ') ' + e.i);
     else if (/^Скорость фразы/.test(e.s)) cur.speed.push(e.i);
-    else if (e.k === 'error' || /^Чтение файла|^Удаление|^Пауза/.test(e.s || '') || (e.s === 'движок' && /^\[pause\]/.test(e.i || ''))) cur.notes.push(e.s + (e.i ? ': ' + e.i : ''));
+    else if (e.k === 'error' || /^Чтение файла|^Удаление|^Пауза|^Файл дочитан/.test(e.s || '')) cur.notes.push(e.s + (e.i ? ': ' + e.i : ''));
   }
   const pad = n => String(n).padStart(2, '0');
   const ts = t => { const d = new Date(t); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };

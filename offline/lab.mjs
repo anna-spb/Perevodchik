@@ -5,7 +5,7 @@ import { createJournal, fmtMB, summarize, isNoise } from './journal.mjs';
 import { PHRASES, checkMeaning } from './phrases.mjs';
 import { hyPrompt, cleanOut } from './prompts.mjs';
 
-export const VERSION = '20 дек, 01:20';
+export const VERSION = '20 дек, 01:30';
 const J = createJournal(localStorage);
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -19,15 +19,14 @@ export const RUN = {
   params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 1 },
 };
 
-// Вторая кнопка: всё то же, плюс две паузы. Движок index-read-pause.js = index-read-2315.js + пауза в синхронном чтении:
-// после каждых pauseEveryMB прочитанных МБ воркер спит pauseMs (Atomics.wait на маленькой общей памяти, без нагрузки на процессор;
-// если Atomics.wait нельзя, ждёт синхронный запрос к pause-ping.txt). afterLoadPauseMs — пауза после загрузки перед первой фразой.
+// Вторая кнопка: всё то же, плюс одна пауза. Движок index-read-pause.js = index-read-2315.js + пауза в синхронном чтении:
+// когда чтение отдаёт движку конец файла модели, воркер спит pauseAtEndMs, и только потом движок создаёт контекст.
+// Сон — Atomics.wait на маленькой общей памяти (без нагрузки на процессор); если Safari его не даёт — синхронные запросы к pause-ping.txt.
 export const RUN_PAUSE = {
-  title: 'Hy-MT3: то же, но с паузами при загрузке',
+  title: 'Hy-MT3: то же, но с паузой перед стартом',
   engine: 'index-read-pause.js',
-  read: { sync: true, pauseMs: 300, pauseEveryMB: 32, pingUrl: new URL('pause-ping.txt', import.meta.url).href },
+  read: { sync: true, pauseAtEndMs: 3000, pingUrl: new URL('pause-ping.txt', import.meta.url).href },
   params: RUN.params,
-  afterLoadPauseMs: 3000,
 };
 
 let busy = false, wll = null, heartbeat = null;
@@ -128,7 +127,7 @@ async function run(cfg) {
 async function runModel(file, RUN) {
   step('Загружаю движок wllama 4.1.0', 'файл ' + file.name + ', ' + fmtMB(file.size));
   globalThis.LAB_READ = RUN.read;
-  note('Чтение файла', 'синхронное чтение в воркере (FileReaderSync), без Asyncify' + (RUN.read.pauseMs ? '; пауза ' + RUN.read.pauseMs + ' мс после каждых ' + RUN.read.pauseEveryMB + ' МБ' : ''));
+  note('Чтение файла', 'синхронное чтение в воркере (FileReaderSync), без Asyncify' + (RUN.read.pauseAtEndMs ? '; пауза ' + (RUN.read.pauseAtEndMs / 1000) + ' с, когда файл дочитан' : ''));
   // ?v=версия: сервис-воркер приложения отдаёт vendor/ из кэша навсегда, без метки телефон взял бы старую копию.
   const { Wllama } = await import('../vendor/wllama-4.1.0/' + RUN.engine + '?v=' + encodeURIComponent(VERSION));
   const base = new URL('../vendor/wllama-4.1.0/', import.meta.url).href;
@@ -138,6 +137,9 @@ async function runModel(file, RUN) {
     if (!t || nativeLines > 500) return;
     if (kind !== 'error' && isNoise({ s: 'движок', i: t })) return;
     nativeLines++;
+    // строки паузы из воркера — отдельными шагами журнала: «Файл дочитан, жду 3 с», «Пауза окончена»
+    const pm = t.match(/^\[pause\] (.*)$/);
+    if (pm) { const [, x] = pm; const k = x.indexOf(': '); if (/^Пауза окончена/.test(x)) step('Пауза окончена', (k > 0 ? x.slice(k + 2) + '; ' : '') + 'движок создаёт контекст'); else if (/^Файл дочитан/.test(x)) step(x); else note('Пауза', x); return; }
     if (kind === 'error') J.error('движок', t); else J.note('движок', t);
     if (/buffer size|CPU|KV|compute|error|fail|memory/i.test(t)) setStatus(t.slice(0, 160));
   };
@@ -149,11 +151,6 @@ async function runModel(file, RUN) {
   await wll.loadModel([file], Object.assign({ log_level: 2 }, RUN.params));
   const loadMs = performance.now() - t0;
   step('Модель загружена', (loadMs / 1000).toFixed(1) + ' с');
-  if (RUN.afterLoadPauseMs) {
-    step('Пауза после загрузки', (RUN.afterLoadPauseMs / 1000) + ' с перед первой фразой');
-    const tp = performance.now(); await new Promise(r => setTimeout(r, RUN.afterLoadPauseMs));
-    note('Пауза после загрузки закончилась', ((performance.now() - tp) / 1000).toFixed(1) + ' с');
-  }
   const times = []; let bad = 0;
   for (let i = 0; i < PHRASES.length; i++) {
     const he = PHRASES[i].he;
