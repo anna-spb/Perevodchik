@@ -3,14 +3,23 @@
 // поэтому, если iOS сбросит вкладку, после перезагрузки видно, на каком шаге это случилось.
 import { createJournal, fmtMB } from './journal.mjs';
 import { PHRASES, checkMeaning } from './phrases.mjs';
+import { hyPrompt, maxTokensFor } from './prompts.mjs';
 
-export const VERSION = '19 дек, 19:20';
+export const VERSION = '19 дек, 19:50';
 const J = createJournal(localStorage);
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 export const CANDIDATES = [
   { id: 'probe', kind: 'probe', title: 'Замер: сколько памяти Safari даёт WASM (с настоящим заполнением)', note: 'Наращивает память по 64 МБ и заполняет её несжимаемым шумом, каждый шаг в журнале. Если вкладка сбросится — последний шаг и есть предел.' },
+  { id: 'hymt-t2', kind: 'gguf', gpu: false, fast: true, stream: true, prompt: 'official', needIso: true, title: 'Hy-MT3 быстро: 2 потока, перевод по словам', note: 'Нужна страница fast.html (там включаются потоки). Перевод появляется по мере генерации, ответ ограничен длиной фразы.',
+    params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 2 } },
+  { id: 'hymt-t4', kind: 'gguf', gpu: false, fast: true, stream: true, prompt: 'official', needIso: true, title: 'Hy-MT3 быстро: 4 потока', note: 'То же, но 4 потока. Покажет, есть ли выигрыш от лишних ядер.',
+    params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 4 } },
+  { id: 'hymt-t2-gpu8', kind: 'gguf', gpu: true, fast: true, stream: true, prompt: 'official', needIso: true, title: 'Hy-MT3: 2 потока + 8 слоёв на видеочипе', note: 'Четверть слоёв на видеочип, остальное на процессоре. Памяти почти столько же, сколько у одной копии.',
+    params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 8, token_embd_on_gpu: false, warmup: false, n_threads: 2 } },
+  { id: 'hymt-t2-gloss', kind: 'gguf', gpu: false, fast: true, stream: true, prompt: 'glossary', needIso: true, title: 'Hy-MT3: 2 потока + глоссарий (деплой, прод, релиз)', note: 'В промпт добавляются только термины, которые есть во фразе. Проверяем, лечит ли это «развертывание» и «освобождение».',
+    params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 2 } },
   { id: 'hymt-cpu', kind: 'gguf', gpu: false, title: 'Hy-MT3 на процессоре, одна копия весов', note: 'Веса читаются из файла кусками по 32 МБ прямо в память движка (≈1,3 ГБ), рабочая память маленькая. По замеру вкладке дают ≈2,2 ГБ — должно влезть. Будет медленнее видеочипа.',
     params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false } },
   { id: 'hymt-gpu', kind: 'gguf', gpu: true, title: 'Hy-MT3 из твоего файла, на видеочипе (WebGPU)', note: 'Ничего не скачивает: файл GGUF берётся из «Файлов». Веса уходят в видеопамять, а не в память WASM.',
@@ -109,6 +118,7 @@ async function run(c) {
     file = $('gguf').files && $('gguf').files[0];
     if (!file) { busy = false; setButtons(false); setStatus('Сначала выбери файл .gguf кнопкой выше', true); return; }
   }
+  if (c.needIso && !globalThis.crossOriginIsolated) note('Потоков нет', 'страница без изоляции — движок пойдёт в один поток; для потоков открой offline/fast.html');
   const env = await snapshotEnv();
   J.startRun(c.title, Object.assign({ version: VERSION }, env, file ? { file: file.name, fileMB: Math.round(file.size / 1048576) } : {}));
   heartbeat = setInterval(() => J.alive(document.visibilityState === 'visible'), 2000);
@@ -129,7 +139,7 @@ async function run(c) {
   }
 }
 
-function addRow(i, p, out, ms) {
+function addRow(i, p, out, ms, firstMs) {
   const issues = checkMeaning(p, out);
   const row = document.createElement('div');
   row.className = 'row' + (issues.length ? ' warn' : '');
@@ -192,13 +202,34 @@ async function runGguf(c, file) {
   const loadMs = performance.now() - t0;
   step('Модель загружена', (loadMs / 1000).toFixed(1) + ' с');
   const times = []; let bad = 0;
+  const mode = c.prompt || 'plain';
   for (let i = 0; i < PHRASES.length; i++) {
-    step('Перевожу фразу ' + (i + 1), PHRASES[i].he);
+    const he = PHRASES[i].he;
+    step('Перевожу фразу ' + (i + 1), he + (c.stream ? ' (по токенам)' : ''));
+    const req = { messages: [{ role: 'user', content: hyPrompt(he, mode) }], max_tokens: c.fast ? maxTokensFor(he) : 128, temperature: 0 };
     const t1 = performance.now();
-    const r = await wll.createChatCompletion({ messages: [{ role: 'user', content: 'Translate the following text into Russian.\n\n' + PHRASES[i].he }], max_tokens: 128, temperature: 0 });
-    const out = (r && r.choices && r.choices[0] && r.choices[0].message && r.choices[0].message.content || '').trim();
+    let out = '', firstMs = null, nTok = 0, usage = null;
+    if (c.stream) {
+      const live = document.createElement('div'); live.className = 'row live'; live.innerHTML = '<div class="he" dir="rtl"></div><div class="out"></div>';
+      live.querySelector('.he').textContent = he; $('results').appendChild(live);
+      await wll.createChatCompletion(Object.assign(req, { stream: true, onData: (ch) => {
+        const d = ch && ch.choices && ch.choices[0] && ch.choices[0].delta && ch.choices[0].delta.content;
+        if (ch && ch.usage) usage = ch.usage;
+        if (!d) return;
+        if (firstMs === null) firstMs = performance.now() - t1;
+        nTok++; out += d; live.querySelector('.out').textContent = out;
+      } }));
+      live.remove();
+    } else {
+      const r = await wll.createChatCompletion(req);
+      out = (r && r.choices && r.choices[0] && r.choices[0].message && r.choices[0].message.content || '');
+      usage = r && r.usage;
+    }
+    out = out.trim();
     const ms = performance.now() - t1; times.push(ms);
-    if (addRow(i, PHRASES[i], out, ms)) bad++;
+    const tok = usage ? usage.completion_tokens : nTok;
+    note('Скорость фразы ' + (i + 1), (firstMs !== null ? 'первое слово через ' + (firstMs / 1000).toFixed(1) + ' с, ' : '') + (usage ? 'промпт ' + usage.prompt_tokens + ' ток., ' : '') + 'ответ ' + tok + ' ток., ' + (tok && ms ? (tok / ((ms - (firstMs || 0)) / 1000)).toFixed(1) + ' ток/с' : ''));
+    if (addRow(i, PHRASES[i], out, ms, firstMs)) bad++;
   }
   summary(times, bad, loadMs);
 }
@@ -241,8 +272,29 @@ async function shareJournal() {
 
 function setButtons(dis) { document.querySelectorAll('button.cand').forEach(b => { b.disabled = dis; }); }
 
+// Потоки в WASM требуют изоляции страницы (заголовки COOP/COEP). GitHub Pages их не ставит,
+// поэтому на fast.html их добавляет свой service worker (offline/coi-sw.js, только для папки offline/).
+export async function ensureIsolation(win = globalThis, nav = globalThis.navigator, store = globalThis.sessionStorage) {
+  if (win.crossOriginIsolated) return 'isolated';
+  if (!/\/offline\/fast\.html$/.test(win.location.pathname)) return 'not-fast-page';
+  if (!nav.serviceWorker) { J.note('Изоляция', 'service worker недоступен'); return 'no-sw'; }
+  const tries = +(store.getItem('olab.coi.tries') || 0);
+  if (tries >= 2) { J.error('Изоляция не включилась', 'после ' + tries + ' перезагрузок crossOriginIsolated=false: Safari не принял заголовки от service worker'); return 'failed'; }
+  store.setItem('olab.coi.tries', String(tries + 1));
+  J.note('Включаю изоляцию', 'регистрирую coi-sw.js, попытка ' + (tries + 1));
+  const reg = await nav.serviceWorker.register(new URL('./coi-sw.js', import.meta.url), { scope: new URL('./', import.meta.url).pathname });
+  if (!nav.serviceWorker.controller || nav.serviceWorker.controller.scriptURL.indexOf('coi-sw.js') < 0 || tries > 0) {
+    await new Promise(r => { const w = reg.installing || reg.waiting; if (!w || reg.active) return r(); w.addEventListener('statechange', () => { if (w.state === 'activated') r(); }); });
+  }
+  win.location.reload();
+  return 'reloading';
+}
+
 export async function init() {
   $('ver').textContent = 'версия ' + VERSION;
+  const iso = await ensureIsolation().catch(e => { J.error('Изоляция', e.message); return 'error'; });
+  if (iso === 'reloading') return;
+  if (iso === 'isolated') { try { sessionStorage.removeItem('olab.coi.tries'); } catch {} }
   window.addEventListener('error', (e) => J.error('Ошибка страницы', (e.message || '') + ' ' + (e.filename || '') + ':' + (e.lineno || '')));
   window.addEventListener('unhandledrejection', (e) => J.error('Необработанный отказ', String(e.reason && (e.reason.message || e.reason))));
   window.addEventListener('pagehide', () => J.note('Страница скрывается (pagehide)'));

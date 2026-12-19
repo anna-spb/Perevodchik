@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { createJournal } from '../offline/journal.mjs';
 import { PHRASES, checkMeaning } from '../offline/phrases.mjs';
+import { hyPrompt, termsFor, maxTokensFor } from '../offline/prompts.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 class MemStore { constructor() { this.m = new Map(); } getItem(k) { return this.m.has(k) ? this.m.get(k) : null; } setItem(k, v) { this.m.set(k, String(v)); } removeItem(k) { this.m.delete(k); } }
@@ -39,6 +40,14 @@ assert.deepEqual(checkMeaning(PHRASES[0], 'Встреча в 10:30, а не в 1
 assert.ok(checkMeaning(PHRASES[5], 'Отправляйте версию клиенту до воскресенья').includes('нет «не»'));
 assert.ok(checkMeaning(PHRASES[7], 'This is not a bug').includes('английские слова'));
 assert.equal(PHRASES.length, 10);
+
+// 2б. Промпты Hy-MT3 и глоссарий: в промпт попадают только термины из фразы.
+assert.deepEqual(termsFor(PHRASES[2].he), [['deploy', 'деплой'], ['production', 'прод']]);
+assert.deepEqual(termsFor(PHRASES[0].he), []);
+assert.match(hyPrompt(PHRASES[8].he, 'glossary'), /השחרור translates to релиз/);
+assert.ok(!/Reference/.test(hyPrompt(PHRASES[0].he, 'glossary')), 'без терминов — обычный промпт');
+assert.ok(hyPrompt(PHRASES[0].he, 'official').endsWith(PHRASES[0].he));
+assert.equal(maxTokensFor('קצר'), 24);
 
 // 3. Страница в jsdom.
 const html = fs.readFileSync(new URL('../offline-test.html', import.meta.url), 'utf8');
@@ -124,6 +133,29 @@ async function openPage(store, workerBehaviour) {
   await sleep(20);
   assert.match(p.doc.getElementById('status').textContent, /Сначала выбери файл/);
   assert.equal(createJournal(store).interrupted(), null);
+}
+
+// 4. Изоляция для потоков: регистрируем свой service worker только на fast.html и не уходим в бесконечные перезагрузки.
+{
+  const store = new MemStore();
+  const p = await openPage(store, () => {});
+  const mk = (path, iso, ss) => {
+    let reloaded = 0, registered = null;
+    const win = { crossOriginIsolated: iso, location: { pathname: path, reload: () => { reloaded++; } } };
+    const nav = { serviceWorker: { controller: null, register: async (u, o) => { registered = { u: String(u), o }; return { active: {} }; } } };
+    return { win, nav, ss, get reloaded() { return reloaded; }, get registered() { return registered; } };
+  };
+  const ss = new MemStore();
+  let t = mk('/Perevodchik/offline/fast.html', false, ss);
+  assert.equal(await p.lab.ensureIsolation(t.win, t.nav, ss), 'reloading');
+  assert.match(t.registered.u, /offline\/coi-sw\.js$/);
+  assert.match(t.registered.o.scope, /\/offline\/$/);
+  assert.equal(t.reloaded, 1);
+  t = mk('/Perevodchik/offline/fast.html', false, ss); assert.equal(await p.lab.ensureIsolation(t.win, t.nav, ss), 'reloading');
+  t = mk('/Perevodchik/offline/fast.html', false, ss); assert.equal(await p.lab.ensureIsolation(t.win, t.nav, ss), 'failed', 'после двух попыток сдаёмся');
+  assert.equal(t.reloaded, 0);
+  t = mk('/Perevodchik/offline-test.html', false, new MemStore()); assert.equal(await p.lab.ensureIsolation(t.win, t.nav, new MemStore()), 'not-fast-page');
+  t = mk('/Perevodchik/offline/fast.html', true, new MemStore()); assert.equal(await p.lab.ensureIsolation(t.win, t.nav, new MemStore()), 'isolated');
 }
 
 console.log('offline-lab: все проверки прошли');
