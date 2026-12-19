@@ -1,0 +1,239 @@
+// Проверка офлайн-перевода иврит → русский прямо в Safari на айфоне.
+// Главное здесь — журнал: каждый шаг пишется в localStorage ДО начала,
+// поэтому, если iOS сбросит вкладку, после перезагрузки видно, на каком шаге это случилось.
+import { createJournal, fmtMB } from './journal.mjs';
+import { PHRASES, checkMeaning } from './phrases.mjs';
+
+export const VERSION = '19 дек, 17:40';
+const J = createJournal(localStorage);
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+export const CANDIDATES = [
+  { id: 'hymt-gpu', kind: 'gguf', gpu: true, title: 'Hy-MT3 из твоего файла, на видеочипе (WebGPU)', note: 'Ничего не скачивает: файл GGUF берётся из «Файлов». Веса уходят в видеопамять, а не в память WASM.' },
+  { id: 'm2m', kind: 'tf', title: 'M2M100 418M — прямо иврит→русский', note: 'Скачает один раз ≈630 МБ. Самая лёгкая из прямых моделей, качество скромное.',
+    cfg: { task: 'translation', model: 'Xenova/m2m100_418M', dtype: 'q8', device: 'wasm', src: 'he', tgt: 'ru' } },
+  { id: 'nllb', kind: 'tf', title: 'NLLB-200 600M — прямо иврит→русский', note: 'Скачает один раз ≈900 МБ. Модель Meta для перевода, без английского посредника.',
+    cfg: { task: 'translation', model: 'Xenova/nllb-200-distilled-600M', dtype: 'q8', device: 'wasm', src: 'heb_Hebr', tgt: 'rus_Cyrl' } },
+  { id: 'gemma', kind: 'tf', title: 'Gemma 3 1B на видеочипе (WebGPU)', note: 'Скачает один раз ≈770 МБ. Маленькая языковая модель, иврит у неё слабый — проверяем для сравнения.',
+    cfg: { task: 'text-generation', model: 'onnx-community/gemma-3-1b-it-ONNX', dtype: 'q4f16', device: 'webgpu',
+      prompt: 'Translate the following Hebrew text into Russian. Output only the Russian translation, nothing else.' } },
+  { id: 'hymt-cpu', kind: 'gguf', gpu: false, title: 'Hy-MT3 из файла на процессоре — как было у Астры', note: 'Повтор старого падения: весь файл в памяти WASM. Нужен, чтобы журнал показал, где именно рвётся.' },
+  { id: 'probe', kind: 'probe', title: 'Замер: сколько памяти Safari даёт WASM', note: 'Наращивает память по 64 МБ и пишет каждый шаг. Если вкладка сбросится — увидим предел.' },
+];
+
+let busy = false, worker = null, wll = null, heartbeat = null;
+
+// ---------- окружение ----------
+const SIMD_RELAXED = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 15, 1, 13, 0, 65, 0, 253, 15, 65, 0, 253, 15, 253, 128, 2, 11]);
+export async function snapshotEnv(nav = navigator) {
+  const e = {};
+  const ua = nav.userAgent || '';
+  const m = ua.match(/OS (\d+)_(\d+)/); if (m) e.ios = m[1] + '.' + m[2];
+  const v = ua.match(/Version\/([\d.]+)/); if (v) e.safari = v[1];
+  e.cores = nav.hardwareConcurrency; e.deviceMemoryGB = nav.deviceMemory;
+  e.isolated = typeof crossOriginIsolated !== 'undefined' ? crossOriginIsolated : undefined;
+  e.sab = typeof SharedArrayBuffer !== 'undefined';
+  try { e.jspi = !!WebAssembly.Suspending; } catch { e.jspi = false; }
+  try { e.relaxedSimd = WebAssembly.validate(SIMD_RELAXED); } catch { e.relaxedSimd = false; }
+  e.standalone = !!(nav.standalone || (typeof matchMedia !== 'undefined' && matchMedia('(display-mode: standalone)').matches));
+  e.webgpu = !!nav.gpu;
+  if (nav.gpu) {
+    try {
+      const a = await nav.gpu.requestAdapter();
+      if (a) {
+        e.gpuMaxBufferMB = Math.round(a.limits.maxBufferSize / 1048576);
+        e.gpuMaxStorageBindingMB = Math.round(a.limits.maxStorageBufferBindingSize / 1048576);
+        e.gpuF16 = a.features.has('shader-f16');
+        const info = a.info || {}; e.gpu = [info.vendor, info.architecture].filter(Boolean).join(' ') || 'есть';
+      } else e.gpu = 'адаптер не выдан';
+    } catch (err) { e.gpu = 'ошибка: ' + err.message; }
+  }
+  try { const s = await nav.storage.estimate(); e.storageUsedMB = Math.round(s.usage / 1048576); e.storageQuotaMB = Math.round(s.quota / 1048576); } catch {}
+  try { e.persisted = await nav.storage.persisted(); } catch {}
+  return e;
+}
+
+function envText(e) {
+  return [
+    'iOS ' + (e.ios || '?') + ', Safari ' + (e.safari || '?') + (e.standalone ? ', с экрана «Домой»' : ', вкладка Safari'),
+    'WebGPU: ' + (e.webgpu ? 'есть' + (e.gpu ? ' (' + e.gpu + ')' : '') + (e.gpuMaxBufferMB ? ', буфер до ' + e.gpuMaxBufferMB + ' МБ' : '') + (e.gpuF16 ? ', f16' : '') : 'нет'),
+    'JSPI: ' + (e.jspi ? 'есть' : 'нет') + ', relaxed SIMD: ' + (e.relaxedSimd ? 'есть' : 'нет') + ', потоки: ' + (e.isolated ? 'есть' : 'нет (один поток)'),
+    'Хранилище сайта: занято ' + (e.storageUsedMB ?? '?') + ' МБ из ' + (e.storageQuotaMB ?? '?') + ' МБ' + (e.persisted ? ', закреплено' : ''),
+  ].join('\n');
+}
+
+// ---------- журнал на экране ----------
+function renderJournal() { $('journal').textContent = J.text().split('\n').slice(-80).join('\n'); $('journal').scrollTop = 1e9; }
+function step(stage, info) { J.step(stage, info); setStatus(stage + (info ? ' — ' + (typeof info === 'string' ? info : JSON.stringify(info)) : '')); renderJournal(); }
+function note(stage, info) { J.note(stage, info); renderJournal(); }
+function fail(stage, info) { J.error(stage, info); setStatus('✖ ' + stage + ': ' + info, true); renderJournal(); }
+function setStatus(t, bad) { const s = $('status'); s.textContent = t; s.className = bad ? 'status bad' : 'status'; }
+
+function showCrashBanner() {
+  const c = J.interrupted();
+  if (!c) return;
+  const box = $('crash');
+  const age = Math.round((Date.now() - c.stageAt) / 60000);
+  box.innerHTML = '<b>Прошлый запуск оборвался.</b><br>Проверка: ' + esc(c.candidate) +
+    '<br>Последний начатый шаг: <b>' + esc(c.stage) + '</b>' + (c.stageInfo ? ' (' + esc(c.stageInfo) + ')' : '') +
+    '<br>Через ' + c.secAfterStart + ' с после старта; после этого шага вкладка прожила ещё ≈' + c.secAliveAfterStage + ' с' +
+    (c.lastError ? '<br>Последняя ошибка: ' + esc(c.lastError) : '<br>Ошибки страница не получила — так iOS сбрасывает вкладку по памяти.') +
+    '<br><small>Это было ' + (age < 1 ? 'только что' : age + ' мин назад') + '. Всё записано в журнал ниже — нажми «Отправить журнал».</small>';
+  box.hidden = false;
+  J.acknowledge();
+}
+
+// ---------- запуск кандидата ----------
+async function run(c) {
+  if (busy) return;
+  busy = true; setButtons(true);
+  $('results').innerHTML = '';
+  let file = null;
+  if (c.kind === 'gguf') {
+    file = $('gguf').files && $('gguf').files[0];
+    if (!file) { busy = false; setButtons(false); setStatus('Сначала выбери файл .gguf кнопкой выше', true); return; }
+  }
+  const env = await snapshotEnv();
+  J.startRun(c.title, Object.assign({ version: VERSION }, env, file ? { file: file.name, fileMB: Math.round(file.size / 1048576) } : {}));
+  heartbeat = setInterval(() => J.alive(), 2000);
+  try { const p = await navigator.storage.persist(); note('Хранилище закреплено', String(p)); } catch {}
+  try {
+    if (c.kind === 'tf') await runTf(c);
+    else if (c.kind === 'gguf') await runGguf(c, file);
+    else await runProbe();
+  } catch (err) {
+    fail('Остановилось', (err && (err.message || err)) + '');
+    J.finish({ error: String(err && err.message || err) });
+  } finally {
+    clearInterval(heartbeat); heartbeat = null;
+    if (worker) { worker.terminate(); worker = null; }
+    if (wll) { try { await wll.exit(); } catch {} wll = null; }
+    busy = false; setButtons(false); renderJournal();
+  }
+}
+
+function addRow(i, p, out, ms) {
+  const issues = checkMeaning(p, out);
+  const row = document.createElement('div');
+  row.className = 'row' + (issues.length ? ' warn' : '');
+  row.innerHTML = '<div class="he" dir="rtl">' + esc(p.he) + '</div><div class="out">' + esc(out || '—') + '</div><div class="ref">эталон: ' + esc(p.ru) + '</div><div class="meta">' + (ms / 1000).toFixed(1) + ' с' + (issues.length ? ' · ⚠ ' + esc(issues.join(', ')) : ' · ✓') + '</div>';
+  $('results').appendChild(row);
+  note('Фраза ' + (i + 1), (ms / 1000).toFixed(1) + ' с | ' + out + (issues.length ? ' | ⚠ ' + issues.join(', ') : ''));
+  return issues.length;
+}
+
+function summary(times, bad, loadMs) {
+  const avg = times.reduce((a, b) => a + b, 0) / Math.max(1, times.length);
+  const s = 'Готово: ' + times.length + ' фраз, в среднем ' + (avg / 1000).toFixed(1) + ' с на фразу, с замечаниями ' + bad + (loadMs ? '. Загрузка ' + (loadMs / 1000).toFixed(0) + ' с' : '');
+  setStatus(s); J.finish({ phrases: times.length, avgSec: +(avg / 1000).toFixed(2), flagged: bad, loadSec: loadMs ? Math.round(loadMs / 1000) : undefined });
+}
+
+function runTf(c) {
+  return new Promise((resolve, reject) => {
+    step('Запускаю Worker', c.cfg.model);
+    worker = new Worker(new URL('./tf-worker.mjs', import.meta.url), { type: 'module' });
+    const times = []; let bad = 0, loadMs = 0, i = 0;
+    const next = () => {
+      if (i >= PHRASES.length) { summary(times, bad, loadMs); resolve(); return; }
+      step('Отправляю фразу ' + (i + 1), PHRASES[i].he);
+      worker.postMessage({ type: 'translate', id: i, text: PHRASES[i].he });
+    };
+    worker.onerror = (e) => reject(new Error('Worker: ' + (e.message || 'ошибка без текста')));
+    worker.onmessage = (e) => {
+      const m = e.data || {};
+      if (m.type === 'step') step(m.stage, m.info);
+      else if (m.type === 'note') note(m.stage, m.info);
+      else if (m.type === 'alive') J.alive();
+      else if (m.type === 'progress') setStatus('Скачиваю: ' + fmtMB(m.loaded) + ' из ' + fmtMB(m.total) + ' (один раз)');
+      else if (m.type === 'error') { fail(m.stage, m.info); reject(new Error(m.stage + ': ' + String(m.info).split('\n')[0])); }
+      else if (m.type === 'loaded') { loadMs = m.ms; step('Модель загружена', (m.ms / 1000).toFixed(1) + ' с'); next(); }
+      else if (m.type === 'result') { times.push(m.ms); bad += addRow(m.id, PHRASES[m.id], m.out, m.ms) ? 1 : 0; i++; next(); }
+    };
+    step('Прошу Worker загрузить модель', c.cfg.model + ' ' + c.cfg.dtype + ' ' + c.cfg.device);
+    worker.postMessage({ type: 'load', cfg: c.cfg });
+  });
+}
+
+async function runGguf(c, file) {
+  step('Загружаю движок wllama 4.1.0', 'файл ' + file.name + ', ' + fmtMB(file.size));
+  const { Wllama } = await import('../vendor/wllama-4.1.0/index.js');
+  const base = new URL('../vendor/wllama-4.1.0/', import.meta.url).href;
+  let nativeLines = 0;
+  const pass = (kind) => (...a) => {
+    const t = a.map(x => typeof x === 'string' ? x : (x && x.message) || JSON.stringify(x)).join(' ').trim();
+    if (!t || nativeLines > 400) return;
+    nativeLines++;
+    if (kind === 'error') J.error('движок', t); else J.note('движок', t);
+    if (/buffer size|CPU|WebGPU|webgpu|offload|KV|compute|error|fail|memory/i.test(t)) setStatus(t.slice(0, 160));
+  };
+  wll = new Wllama({ default: base + 'wllama.wasm' }, { logger: { debug: () => {}, log: pass('log'), warn: pass('warn'), error: pass('error') } });
+  wll.setCompat({ wasm: base + 'compat/wllama.wasm' });
+  step('Гружу модель в движок', (c.gpu ? 'на видеочип' : 'на процессор') + ', ' + fmtMB(file.size));
+  const t0 = performance.now();
+  await wll.loadModel([file], { n_ctx: 512, n_batch: 128, n_gpu_layers: c.gpu ? 999 : 0 });
+  const loadMs = performance.now() - t0;
+  step('Модель загружена', (loadMs / 1000).toFixed(1) + ' с');
+  const times = []; let bad = 0;
+  for (let i = 0; i < PHRASES.length; i++) {
+    step('Перевожу фразу ' + (i + 1), PHRASES[i].he);
+    const t1 = performance.now();
+    const r = await wll.createChatCompletion({ messages: [{ role: 'user', content: 'Translate the following text into Russian.\n\n' + PHRASES[i].he }], max_tokens: 128, temperature: 0 });
+    const out = (r && r.choices && r.choices[0] && r.choices[0].message && r.choices[0].message.content || '').trim();
+    const ms = performance.now() - t1; times.push(ms);
+    if (addRow(i, PHRASES[i], out, ms)) bad++;
+  }
+  summary(times, bad, loadMs);
+}
+
+async function runProbe() {
+  const STEP = 1024; // страниц по 64 КБ = 64 МБ
+  step('Создаю память WASM', 'максимум 4 ГБ');
+  let mem;
+  try { mem = new WebAssembly.Memory({ initial: 16, maximum: 65536 }); }
+  catch (e) { note('С максимумом 4 ГБ не создалась', e.message); mem = new WebAssembly.Memory({ initial: 16, maximum: 32768 }); note('Создал с максимумом 2 ГБ'); }
+  for (;;) {
+    const before = mem.buffer.byteLength;
+    step('Наращиваю память WASM', fmtMB(before) + ' → ' + fmtMB(before + STEP * 65536));
+    try { mem.grow(STEP); } catch (e) { note('Рост отказан браузером', fmtMB(before) + ': ' + e.message); setStatus('Предел роста: ' + fmtMB(before) + ' (браузер отказал, вкладка жива)'); J.finish({ wasmMaxMB: Math.round(before / 1048576), how: 'отказ' }); return; }
+    // Трогаем каждую страницу, чтобы память реально занялась, а не только зарезервировалась.
+    new Uint8Array(mem.buffer, before).fill(1);
+    setStatus('Память WASM: ' + fmtMB(mem.buffer.byteLength));
+    await new Promise(r => setTimeout(r, 120));
+    if (mem.buffer.byteLength >= 4294901760) { J.finish({ wasmMaxMB: 4096, how: 'дошли до 4 ГБ' }); setStatus('Дошли до 4 ГБ, вкладка жива'); return; }
+  }
+}
+
+// ---------- журнал наружу ----------
+async function shareJournal() {
+  const env = await snapshotEnv().catch(() => ({}));
+  const text = 'Проверка офлайн-перевода, версия ' + VERSION + '\n' + envText(env) + '\n\n' + J.text();
+  try { if (navigator.share) { await navigator.share({ title: 'Журнал офлайн-перевода', text }); return; } } catch (e) { if (e && e.name === 'AbortError') return; }
+  try { await navigator.clipboard.writeText(text); setStatus('Журнал скопирован, вставь его в чат'); return; } catch {}
+  $('dump').hidden = false; $('dump').value = text; $('dump').select();
+}
+
+function setButtons(dis) { document.querySelectorAll('button.cand').forEach(b => { b.disabled = dis; }); }
+
+export async function init() {
+  $('ver').textContent = 'версия ' + VERSION;
+  window.addEventListener('error', (e) => J.error('Ошибка страницы', (e.message || '') + ' ' + (e.filename || '') + ':' + (e.lineno || '')));
+  window.addEventListener('unhandledrejection', (e) => J.error('Необработанный отказ', String(e.reason && (e.reason.message || e.reason))));
+  window.addEventListener('pagehide', () => J.note('Страница скрывается (pagehide)'));
+  document.addEventListener('visibilitychange', () => J.note('Видимость: ' + document.visibilityState));
+  showCrashBanner();
+  const list = $('cands');
+  for (const c of CANDIDATES) {
+    const d = document.createElement('div'); d.className = 'cand-box';
+    d.innerHTML = '<button class="cand">' + esc(c.title) + '</button><div class="cnote">' + esc(c.note) + '</div>';
+    d.querySelector('button').onclick = () => run(c);
+    list.appendChild(d);
+  }
+  $('share').onclick = shareJournal;
+  $('clear').onclick = () => { if (busy) return; J.clear(); $('crash').hidden = true; renderJournal(); setStatus('Журнал очищен'); };
+  $('gguf').onchange = () => { const f = $('gguf').files[0]; $('fname').textContent = f ? f.name + ', ' + fmtMB(f.size) : 'файл не выбран'; if (f) note('Выбран файл', f.name + ', ' + fmtMB(f.size)); };
+  renderJournal();
+  const env = await snapshotEnv();
+  $('env').textContent = envText(env);
+  note('Страница открыта', envText(env).replace(/\n/g, ' | '));
+}

@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Офлайн-перевод: проверка</title>
+<style>
+  :root { color-scheme: light dark; --bg:#fff; --fg:#111; --muted:#666; --line:#ddd; --warn:#fff4d6; --bad:#ffe1e1; --acc:#0a66d6; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#111; --fg:#eee; --muted:#999; --line:#333; --warn:#3a3014; --bad:#4a1c1c; --acc:#4b9bff; } }
+  body { margin:0; padding:16px 14px 40px; font:16px/1.4 -apple-system, system-ui, sans-serif; background:var(--bg); color:var(--fg); }
+  h1 { font-size:20px; margin:0 0 4px; } small, .cnote, .meta, .ref, #ver { color:var(--muted); }
+  #env { white-space:pre-wrap; font-size:13px; color:var(--muted); margin:8px 0 12px; }
+  #crash { background:var(--bad); border-radius:10px; padding:10px 12px; margin:10px 0; }
+  .filebox { border:1px dashed var(--line); border-radius:10px; padding:10px; margin:10px 0; }
+  .cand-box { margin:10px 0; }
+  button { font:inherit; padding:12px 14px; border-radius:10px; border:1px solid var(--line); background:transparent; color:var(--fg); width:100%; text-align:left; }
+  button.cand { border-color:var(--acc); }
+  button:disabled { opacity:.45; }
+  .cnote { font-size:13px; margin:4px 2px 0; }
+  .status { margin:12px 0; padding:10px 12px; border-radius:10px; background:color-mix(in srgb, var(--acc) 12%, transparent); font-size:14px; word-break:break-word; }
+  .status.bad { background:var(--bad); }
+  .row { border-top:1px solid var(--line); padding:8px 0; } .row.warn { background:var(--warn); }
+  .he { font-size:15px; } .out { font-size:17px; font-weight:600; margin:2px 0; } .ref, .meta { font-size:13px; }
+  .tools { display:flex; gap:8px; margin:14px 0 6px; } .tools button { text-align:center; }
+  #journal { white-space:pre-wrap; font:11px/1.35 ui-monospace, Menlo, monospace; max-height:320px; overflow:auto; border:1px solid var(--line); border-radius:8px; padding:8px; }
+  #dump { width:100%; height:200px; font-size:11px; }
+</style>
+</head>
+<body>
+<h1>Перевод без сети: проверка на телефоне</h1>
+<div id="ver"></div>
+<div id="env">Смотрю, что умеет этот Safari…</div>
+<div id="crash" hidden></div>
+
+<div class="filebox">
+  <label><b>Файл модели GGUF</b> (для Hy-MT3): <input id="gguf" type="file"></label>
+  <div id="fname" class="cnote">файл не выбран</div>
+</div>
+
+<div id="cands"></div>
+<div id="status" class="status">Выбери проверку. Каждый шаг пишется в журнал до того, как начаться.</div>
+<div id="results"></div>
+
+<div class="tools"><button id="share">Отправить журнал</button><button id="clear">Очистить журнал</button></div>
+<div id="journal"></div>
+<textarea id="dump" hidden></textarea>
+
+<script type="module">
+  import { init } from './offline/lab.mjs';
+  init().catch(e => { document.getElementById('status').textContent = 'Страница не запустилась: ' + e.message; });
+</script>
+</body>
+</html>
