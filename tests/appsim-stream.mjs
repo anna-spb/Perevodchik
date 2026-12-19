@@ -36,11 +36,11 @@ assert.equal(w.__gum.audio.echoCancellation, false);
 const node = w.__node; assert.ok(node, 'worklet used');
 node.port.onmessage({ data: new Float32Array(1600).fill(0.01) }); // spoken before ready
 wk.onmessage({ data: { type: 'progress', message: 'Скачиваю распознавание иврита: 10 из ≈72 МБ (один раз)…' } });
-assert.match($('#st').textContent, /Скачиваю/);
+assert.match($('#st').textContent, /Скачиваю/); assert.match($('#asrst').textContent, /Скачиваю/, 'progress shown under the button'); assert.equal($('#asrget').disabled, true);
 wk.onmessage({ data: { type: 'ready', ms: 900, fromNet: true } }); await sleep(10);
 assert.equal(wk.sent[1].type, 'start'); assert.equal(wk.sent[2].type, 'audio', 'early sound flushed after start'); assert.equal(wk.sent[2].samples.length, 1600);
 node.port.onmessage({ data: new Float32Array(1600) }); assert.equal(wk.sent[3].type, 'audio');
-assert.equal(w.localStorage.getItem('st-asr-ok'), '1');
+assert.equal(w.localStorage.getItem('st-asr-ok'), '1'); assert.match($('#asrget').textContent, /скачано ✓/); assert.equal($('#asrget').disabled, false);
 // partial too short: no draft
 wk.onmessage({ data: { type: 'partial', text: 'אני חושב' } }); await sleep(5);
 assert.equal(calls.length, 0); assert.match($('#log').textContent, /אני חושב/, 'partial Hebrew visible');
@@ -88,10 +88,16 @@ $('#go').click(); await sleep(30); assert.equal(workers.length, 1); assert.equal
 $('#go').click(); await sleep(20); wk.onmessage({ data: { type: 'finished' } }); await sleep(20);
 // error from worker: shows message, stops
 $('#go').click(); await sleep(30); wk.onmessage({ data: { type: 'error', message: 'не скачался encoder.int8.onnx (Load failed)' } }); await sleep(10);
-assert.match($('#st').textContent, /huggingface\.co/); assert.equal($('#go').textContent, 'Слушать');
+assert.match($('#st').textContent, /huggingface\.co/); assert.match($('#asrst').textContent, /Не получилось: не скачался encoder/); assert.equal($('#asrget').disabled, false); assert.equal($('#go').textContent, 'Слушать');
 // old chunk mode still starts
 $('#mode').value = 'chunks'; $('#mode').dispatchEvent(new w.Event('change')); assert.equal($('.chunkonly').style.display, '');
 $('#go').click(); await sleep(30); assert.equal($('#go').textContent, 'Стоп'); $('#go').click(); await sleep(10);
 assert.deepEqual(errs, [], 'page errors: ' + errs.join('\n'));
+// download button alone (fresh worker after the error): shows progress, then a silent worker is reported
+workers = []; $('#asrget').click(); await sleep(10);
+assert.equal(workers.length, 1); assert.equal(workers[0].sent[0].type, 'init'); assert.equal($('#asrget').textContent, 'Скачиваю, подожди…');
+workers[0].onmessage({ data: { type: 'progress', message: 'Загружаю движок распознавания: 4 из 15 МБ…' } }); assert.match($('#asrst').textContent, /4 из 15 МБ/);
+workers[0].onmessage({ data: { type: 'ready', ms: 10, fromNet: true } }); await sleep(10);
+assert.match($('#asrst').textContent, /Готово/); assert.match($('#st').textContent, /готово/i);
 console.log('appsim-stream: all checks passed');
 process.exit(0);

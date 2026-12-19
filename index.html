@@ -56,14 +56,14 @@ details{font-size:15px}
   <div class="row">
     <button id="sum">Итог встречи</button>
     <button id="copy">Копировать</button>
-    <button id="play" disabled>Прослушать последний кусок</button>
+    <button id="play" class="chunkonly" disabled>Прослушать последний кусок</button>
     <button id="clr">Новая встреча</button>
   </div>
   <details id="set">
     <summary>Настройки <span style="opacity:.55;font-size:.8em">· версия <span id="ver"></span></span></summary>
     <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
       <div class="row"><input id="key" type="password" placeholder="Ключ Gemini (AIza…)" autocomplete="off"><button id="savek">Сохранить и проверить</button></div>
-      <label><small>Модель, которая распознаёт звук</small><select id="model"></select></label>
+      <label class="chunkonly"><small>Модель, которая распознаёт звук</small><select id="model"></select></label>
       <label><small>Модель, которая переводит текст</small><select id="tmodel"></select></label>
       <div class="row"><button id="probe">Проверить все модели ключа</button></div>
       <small>✓ бесплатно отвечает на твоём ключе. 🔒 Google даёт её только с оплатой: на бесплатном ключе у неё лимит 0. ⏳ бесплатный лимит на сегодня кончился, обнулится в 10:00. Выбранная модель закрепляется; другую я беру сама, только если у выбранной кончился лимит.</small>
@@ -75,6 +75,7 @@ details{font-size:15px}
         <label><small>Конец фразы: сколько тишины ждать</small>
           <select id="pause"><option value="0.4">0.4 с: быстрее, но фразы рвутся</option><option value="0.6" selected>0.6 с</option><option value="0.9">0.9 с: фразы целее</option></select></label>
         <div class="row"><button id="asrget">Скачать распознавание заранее (≈72 МБ, лучше по Wi-Fi)</button></div>
+        <small id="asrst" style="display:none;font-weight:600"></small>
         <small id="asrnote">В этом режиме звук не уходит с телефона: иврит распознаёт модель ivrit.ai прямо в Safari. В Gemini уходит только готовый текст строки. Модель понимает только иврит: русская и английская речь превращается в неразборчивое.</small>
       </div>
       <label class="chunkonly"><small>Задержка: длиннее кусок = точнее и меньше запросов, короче = быстрее</small>
@@ -95,7 +96,7 @@ details{font-size:15px}
 <script>
 {
 const $ = s => document.querySelector(s);
-const VER = '19 дек, 14:12'; $('#ver').textContent = VER;
+const VER = '19 дек, 16:21'; $('#ver').textContent = VER;
 const ls = { get: k => { try { return localStorage.getItem(k); } catch (_) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (_) {} } };
 const API = 'https://generativelanguage.googleapis.com/v1beta/';
 const logEl = $('#log'), st = $('#st'), go = $('#go'), lvl = $('#lvl i');
@@ -725,6 +726,19 @@ const streamStat = { phrases: 0, rtf: 0, drafts: 0, draftHits: 0, ms: [] };
 const draft = { src: '', ru: '', no: -1, busy: false, at: 0, pauseUntil: 0 };
 const normHe = t => String(t || '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
+const ASR_BTN = 'Скачать распознавание заранее (≈72 МБ, лучше по Wi-Fi)';
+let asrLastMsg = 0, asrStep = '';
+// Progress and errors of the recognizer also show right under the download button, since the status line may be off screen.
+function asrShow(msg, kind) {
+  const b = $('#asrget'), s = $('#asrst');
+  s.style.display = msg ? '' : 'none'; s.textContent = msg || ''; s.style.color = kind === 'bad' ? 'var(--warn)' : kind === 'ok' ? 'var(--acc)' : '';
+  b.disabled = kind === 'busy'; b.textContent = kind === 'busy' ? 'Скачиваю, подожди…' : kind === 'ok' ? 'Распознавание скачано ✓' : ASR_BTN;
+}
+setInterval(() => { // a worker that went quiet says so instead of hanging silently
+  if (!asrInit || !asrLastMsg) return;
+  const q = Math.round((Date.now() - asrLastMsg) / 1000);
+  if (q >= 30) asrShow('Распознавание молчит уже ' + q + ' с. Последний шаг: ' + (asrStep || 'запуск движка') + '. Если так и висит, пришли мне скрин этого места.', 'busy');
+}, 5000);
 function asrWorker() {
   if (asr) return asr;
   asr = new Worker('asr-worker.js');
@@ -737,11 +751,13 @@ function asrWarm(quiet) { // loads the recognizer once; resolves when it can tak
   if (asrInit) { if (!quiet) asrInit.quiet = false; return asrInit.p; }
   let ok, no; const p = new Promise((a, b) => { ok = a; no = b; }); p.catch(() => {});
   asrInit = { p, ok, no, quiet: !!quiet };
-  asrWorker().postMessage({ type: 'init', opts: { pause: +$('#pause').value || 0.6 } });
+  asrLastMsg = Date.now(); asrStep = 'запуск движка'; asrShow('Запускаю распознавание…', 'busy');
+  try { asrWorker(); } catch (e) { setTimeout(() => asrFail('браузер не запустил фоновый поток: ' + (e && e.message || e)), 0); return p; }
+  asr.postMessage({ type: 'init', opts: { pause: +$('#pause').value || 0.6 } });
   return p;
 }
 function asrFail(msg) {
-  logErr('Распознавание', 'ivrit.ai', msg);
+  logErr('Распознавание', 'ivrit.ai', msg); asrShow('Не получилось: ' + msg, 'bad');
   const net = /скачался|fetch|network|load failed|HTTP/i.test(msg);
   say('Распознавание иврита не запустилось: ' + msg + (net ? '. Модель качается с huggingface.co один раз: проверь интернет и нажми «Слушать» ещё раз.' : '. Можно переключить режим на «Кусками» в настройках.'), true);
   if (asrInit) { asrInit.no(new Error(msg)); asrInit = null; }
@@ -750,9 +766,10 @@ function asrFail(msg) {
   if (streamOn) { streamOn = running = false; go.textContent = 'Слушать'; go.className = 'main'; stopMic(); }
 }
 function onAsr(d) {
-  if (d.type === 'progress') { if (streamOn || (asrInit && !asrInit.quiet)) say(d.message); return; }
+  asrLastMsg = Date.now();
+  if (d.type === 'progress') { asrStep = d.message; asrShow(d.message, 'busy'); if (streamOn || (asrInit && !asrInit.quiet)) say(d.message); return; }
   if (d.type === 'ready') {
-    asrReady = true; ls.set('st-asr-ok', '1');
+    asrReady = true; ls.set('st-asr-ok', '1'); asrShow('Готово: модель лежит в телефоне, второй раз качать не нужно.', 'ok');
     const quiet = asrInit && asrInit.quiet;
     if (asrInit) { asrInit.ok(); asrInit = null; }
     if (!streamOn && !quiet) say('Распознавание иврита готово' + (d.fromNet ? ' и сохранено в телефоне' : '') + '. Нажми «Слушать».');
@@ -777,6 +794,7 @@ async function streamStart() {
   partial = ''; phraseNo = 0; resetDraft(); preBuf = []; preLen = 0; stat.lastErr = ''; used.tr = '';
   Object.assign(streamStat, { phrases: 0, rtf: 0, drafts: 0, draftHits: 0, ms: [] }); showStreamStat();
   say('Включаю микрофон (версия ' + VER + ')…');
+  if (key && !models.length) loadModels().then(() => probeModels()).catch(e => logErr('Ключ', '—', e.message)); // key kept, model list lost
   try { ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { say('Звук в этом браузере не запускается: ' + e.message, true); streamOn = running = false; go.textContent = 'Слушать'; go.className = 'main'; return; }
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: false, noiseSuppression: $('#ns').checked, autoGainControl: true } }); }
   catch (e) { say('Микрофон не дали: ' + (e && e.name || e) + '. Разреши микрофон для этого сайта в настройках Safari.', true); streamOn = running = false; go.textContent = 'Слушать'; go.className = 'main'; stopMic(); return; }
@@ -802,7 +820,7 @@ async function streamStart() {
   asr.postMessage({ type: 'start' }); asrLive = true;
   for (const f of preBuf) asr.postMessage({ type: 'audio', samples: f }, [f.buffer]);
   preBuf = []; preLen = 0;
-  say(key ? 'Слушаю. Иврит появляется строкой по ходу речи, русский следом.' : 'Слушаю, но ключа Gemini нет: покажу только иврит. Ключ вставляется в настройках.', !key);
+  say(key ? 'Слушаю. Иврит появляется строкой по ходу речи, русский следом.' : 'Иврит распознаю, но перевода не будет: в этом окне не вставлен ключ Gemini. Вставь его в «Настройках» и нажми «Сохранить и проверить».', !key);
 }
 function stopMic() {
   try { node && node.disconnect(); proc && proc.disconnect(); src && src.disconnect(); } catch (_) {}
@@ -832,7 +850,7 @@ function onFinal(text) {
     else e.draft = draft.ru;
   }
   resetDraft(true);
-  if (!key && e.wait) { e.ru = '(перевода нет: не вставлен ключ Gemini)'; delete e.wait; delete e.end; }
+  if (!key && e.wait) { e.ru = '(перевода нет: в этом окне не вставлен ключ Gemini)'; delete e.wait; delete e.end; }
   entries.push(e); persist(); showPartial(); draw(); showStreamStat();
   if (e.wait) trLoop();
 }
@@ -900,6 +918,7 @@ $('#pause').onchange = () => {
   if (streamOn) { say('Новая пауза включится со следующего нажатия «Слушать».'); return; }
   try { asr && asr.terminate(); } catch (_) {} asr = null; asrReady = asrLive = false; asrInit = null; // reloads from the phone's copy next time
 };
+if (ls.get('st-asr-ok') === '1') asrShow('', 'ok');
 $('#asrget').onclick = () => { asrWarm(false).then(() => { if (!streamOn) say('Распознавание иврита скачано и готово. Дальше оно работает с копии в телефоне.'); }, () => {}); };
 const streamT = { onAsr, onFinal, onDraft, maybeDraft, showPartial, streamStat, draft, normHe, get partial() { return partial; }, get phraseNo() { return phraseNo; }, streamStart, streamStop, get asrReady() { return asrReady; } };
 

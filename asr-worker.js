@@ -15,6 +15,18 @@ const send = (type, extra) => postMessage(Object.assign({ type }, extra || {}));
 let M = null, recognizer = null, stream = null, creating = null;
 let lastPartial = '', audioSec = 0, busySec = 0, segStart = 0;
 
+async function readAll(r, label) { // whole body, with a progress line every 2 MB
+  if (!r.body || !r.body.getReader) return new Uint8Array(await r.arrayBuffer());
+  const rd = r.body.getReader(), parts = []; let got = 0, shown = 0;
+  for (;;) {
+    const { done: end, value } = await rd.read(); if (end) break;
+    parts.push(value); got += value.length;
+    if (got - shown > 2e6) { shown = got; send('progress', { message: label(got) }); }
+  }
+  const buf = new Uint8Array(got); let o = 0; for (const p of parts) { buf.set(p, o); o += p.length; }
+  return buf;
+}
+
 async function fileBytes(cache, name, bases, done, total) {
   const key = 'https://model.local/' + name;
   if (cache) {
@@ -32,16 +44,8 @@ async function fileBytes(cache, name, bases, done, total) {
       const r = await fetch(base + name, { credentials: 'omit', mode: 'cors' });
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const len = +r.headers.get('content-length') || 0;
-      let buf;
-      if (r.body && r.body.getReader) {
-        const rd = r.body.getReader(), parts = []; let got = 0, shown = 0;
-        for (;;) {
-          const { done: end, value } = await rd.read(); if (end) break;
-          parts.push(value); got += value.length;
-          if (got - shown > 2e6) { shown = got; send('progress', { message: 'Скачиваю распознавание иврита: ' + Math.round((done + got) / 1e6) + ' из ≈' + Math.round(total / 1e6) + ' МБ (один раз)…' }); }
-        }
-        buf = new Uint8Array(got); let o = 0; for (const p of parts) { buf.set(p, o); o += p.length; }
-      } else buf = new Uint8Array(await r.arrayBuffer());
+      send('progress', { message: 'Скачиваю распознавание иврита: ' + Math.round(done / 1e6) + ' из ≈' + Math.round(total / 1e6) + ' МБ (один раз)…' });
+      const buf = await readAll(r, got => 'Скачиваю распознавание иврита: ' + Math.round((done + got) / 1e6) + ' из ≈' + Math.round(total / 1e6) + ' МБ (один раз)…');
       if (len && buf.length !== len) throw new Error('файл пришёл не целиком');
       if (!buf.length) throw new Error('пустой файл');
       if (cache) await cache.put(key, new Response(buf, { headers: { 'x-len': String(buf.length), 'content-type': 'application/octet-stream' } })).catch(() => {});
@@ -55,9 +59,12 @@ async function create(opts) {
   if (recognizer) return;
   const t0 = Date.now();
   send('progress', { message: 'Загружаю движок распознавания…' });
-  const wasm = await fetch(new URL('sherpa-onnx.wasm', VENDOR).href).then(r => { if (!r.ok) throw new Error('нет движка (HTTP ' + r.status + ')'); return r.arrayBuffer(); });
+  const wr = await fetch(new URL('sherpa-onnx.wasm', VENDOR).href);
+  if (!wr.ok) throw new Error('нет движка (HTTP ' + wr.status + ')');
+  const wasm = await readAll(wr, got => 'Загружаю движок распознавания: ' + Math.round(got / 1e6) + ' из 15 МБ…');
+  send('progress', { message: 'Готовлю движок распознавания…' });
   importScripts(new URL('sherpa-onnx-wasm-web.js', VENDOR).href, new URL('sherpa-onnx-asr.js', VENDOR).href);
-  M = await self.createSherpaModule({ wasmBinary: new Uint8Array(wasm), print: () => {}, printErr: () => {} });
+  M = await self.createSherpaModule({ wasmBinary: wasm, print: () => {}, printErr: () => {} });
   const cache = self.caches ? await self.caches.open(CACHE).catch(() => null) : null;
   const bases = (opts && opts.bases) || DEFAULT_BASES;
   let done = 0, fromNet = false;
