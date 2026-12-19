@@ -5,6 +5,12 @@
 import { pipeline, env } from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.js';
 
 const send = (type, data) => postMessage(Object.assign({ type }, data || {}));
+// Сообщения движка ONNX (предупреждения, ошибки) — в журнал страницы, не больше 150 строк.
+let consoleLines = 0;
+for (const k of ['log', 'info', 'warn', 'error']) {
+  const orig = console[k] ? console[k].bind(console) : () => {};
+  console[k] = (...a) => { orig(...a); if (consoleLines++ < 150) postMessage({ type: k === 'error' ? 'note' : 'note', stage: 'консоль ' + k, info: a.map(x => typeof x === 'string' ? x : (x && x.message) || String(x)).join(' ').slice(0, 300) }); };
+}
 const ORT = new URL('../vendor/ort-1.31.0-dev/', import.meta.url).href;
 env.allowLocalModels = false;
 env.useBrowserCache = true;

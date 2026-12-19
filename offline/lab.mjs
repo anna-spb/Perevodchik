@@ -4,12 +4,13 @@
 import { createJournal, fmtMB } from './journal.mjs';
 import { PHRASES, checkMeaning } from './phrases.mjs';
 
-export const VERSION = '19 дек, 18:25';
+export const VERSION = '19 дек, 18:40';
 const J = createJournal(localStorage);
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 export const CANDIDATES = [
+  { id: 'probe', kind: 'probe', title: 'Замер: сколько памяти Safari даёт WASM (с настоящим заполнением)', note: 'Наращивает память по 64 МБ и заполняет её несжимаемым шумом, каждый шаг в журнале. Если вкладка сбросится — последний шаг и есть предел.' },
   { id: 'hymt-gpu', kind: 'gguf', gpu: true, title: 'Hy-MT3 из твоего файла, на видеочипе (WebGPU)', note: 'Ничего не скачивает: файл GGUF берётся из «Файлов». Веса уходят в видеопамять, а не в память WASM.',
     params: { n_ctx: 512, n_batch: 128, n_gpu_layers: 999 } },
   { id: 'hymt-gpu-lite', kind: 'gguf', gpu: true, title: 'Hy-MT3 на видеочипе, облегчённо', note: 'Меньше рабочей памяти: короткий контекст, маленькие пачки, без прогрева, таблица слов на процессоре.',
@@ -18,6 +19,12 @@ export const CANDIDATES = [
     params: { n_ctx: 256, n_batch: 32, n_ubatch: 32, n_gpu_layers: 12, token_embd_on_gpu: false, warmup: false } },
   { id: 'm2m', kind: 'tf', title: 'M2M100 418M — прямо иврит→русский', note: 'Скачает один раз ≈630 МБ. Самая лёгкая из прямых моделей, качество скромное.',
     cfg: { task: 'translation', model: 'Xenova/m2m100_418M', dtype: 'q8', device: 'wasm', src: 'he', tgt: 'ru' } },
+  { id: 'm2m-lean', kind: 'tf', title: 'M2M100 экономно (меньше копий в памяти)', note: 'Те же файлы из кэша. Без оптимизации графа и без запаса памяти у движка — пик загрузки ниже.',
+    cfg: { task: 'translation', model: 'Xenova/m2m100_418M', dtype: 'q8', device: 'wasm', src: 'he', tgt: 'ru',
+      sessionOptions: { graphOptimizationLevel: 'disabled', enableCpuMemArena: false, enableMemPattern: false } } },
+  { id: 'm2m-gpu', kind: 'tf', title: 'M2M100 на видеочипе (WebGPU)', note: 'Скачает другие файлы, ≈730 МБ. Веса уходят в видеопамять.',
+    cfg: { task: 'translation', model: 'Xenova/m2m100_418M', dtype: 'q4f16', device: 'webgpu', src: 'he', tgt: 'ru',
+      sessionOptions: { enableCpuMemArena: false, enableMemPattern: false } } },
   { id: 'nllb', kind: 'tf', title: 'NLLB-200 600M — прямо иврит→русский', note: 'Скачает один раз ≈900 МБ. Модель Meta для перевода, без английского посредника.',
     cfg: { task: 'translation', model: 'Xenova/nllb-200-distilled-600M', dtype: 'q8', device: 'wasm', src: 'heb_Hebr', tgt: 'rus_Cyrl' } },
   { id: 'gemma', kind: 'tf', title: 'Gemma 3 1B на видеочипе (WebGPU)', note: 'Скачает один раз ≈770 МБ. Маленькая языковая модель, иврит у неё слабый — проверяем для сравнения.',
@@ -25,7 +32,6 @@ export const CANDIDATES = [
       prompt: 'Translate the following Hebrew text into Russian. Output only the Russian translation, nothing else.' } },
   { id: 'hymt-cpu', kind: 'gguf', gpu: false, title: 'Hy-MT3 из файла на процессоре — как было у Астры', note: 'Повтор старого падения: весь файл в памяти WASM. Нужен, чтобы журнал показал, где именно рвётся.',
     params: { n_ctx: 512, n_batch: 128, n_gpu_layers: 0 } },
-  { id: 'probe', kind: 'probe', title: 'Замер: сколько памяти Safari даёт WASM (с настоящим заполнением)', note: 'Наращивает память по 64 МБ и заполняет её несжимаемым шумом, каждый шаг в журнале. Если вкладка сбросится — последний шаг и есть предел.' },
 ];
 
 let busy = false, worker = null, wll = null, heartbeat = null;
