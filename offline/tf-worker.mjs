@@ -17,11 +17,12 @@ try {
 
 let pipe = null, cfg = null;
 const files = {}; // file -> {loaded,total}
+const onnxStarted = new Set(), onnxDone = new Set();
 let lastShown = 0;
 
 function onProgress(p) {
   if (!p || !p.status) return;
-  if (p.status === 'initiate') send('step', { stage: 'Файл: начинаю ' + p.file });
+  if (p.status === 'initiate') { if (/\.onnx$/.test(p.file)) onnxStarted.add(p.file); send('step', { stage: 'Файл: начинаю ' + p.file }); }
   else if (p.status === 'download') send('step', { stage: 'Файл: скачиваю ' + p.file });
   else if (p.status === 'progress' && p.file) {
     files[p.file] = { loaded: p.loaded || 0, total: p.total || 0 };
@@ -29,7 +30,10 @@ function onProgress(p) {
     const tot = Object.values(files).reduce((a, f) => a + (f.total || 0), 0);
     send('progress', { loaded: sum, total: tot, file: p.file });
     if (sum - lastShown > 50 * 1048576) { lastShown = sum; send('step', { stage: 'Скачано всего', info: Math.round(sum / 1048576) + ' из ' + Math.round(tot / 1048576) + ' МБ' }); }
-  } else if (p.status === 'done') send('step', { stage: 'Файл готов ' + p.file, info: files[p.file] ? Math.round(files[p.file].total / 1048576) + ' МБ' : '' });
+  } else if (p.status === 'done') {
+    send('step', { stage: 'Файл готов ' + p.file, info: files[p.file] ? Math.round(files[p.file].total / 1048576) + ' МБ' : '' });
+    if (/\.onnx$/.test(p.file)) { onnxDone.add(p.file); if (onnxDone.size >= onnxStarted.size) send('step', { stage: 'Все веса на месте → создаю сессии ONNX (тут память растёт сильнее всего)', info: [...onnxDone].join(', ') }); }
+  }
   else if (p.status === 'ready') send('step', { stage: 'Модель создана' });
 }
 

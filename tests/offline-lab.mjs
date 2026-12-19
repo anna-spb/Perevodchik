@@ -99,12 +99,19 @@ async function openPage(store, workerBehaviour) {
     wk.onsend = (m) => { if (m.type === 'load') setTimeout(() => wk.onmessage({ data: { type: 'step', stage: 'Файл готов onnx/decoder_model_merged_quantized.onnx', info: '476 МБ' } }), 2); /* дальше тишина: вкладку «убили» */ };
   });
   [...p.doc.querySelectorAll('button.cand')].find(b => /NLLB/.test(b.textContent)).click();
-  await sleep(150);
+  await sleep(100);
+  assert.equal(p.doc.getElementById('stay').hidden, false, 'во время проверки видна просьба не уходить');
+  Object.defineProperty(p.doc, 'visibilityState', { value: 'hidden', configurable: true });
+  p.doc.dispatchEvent(new p.w.Event('visibilitychange'));
+  await sleep(50);
   const again = await openPage(store, () => {});
   const banner = again.doc.getElementById('crash');
   assert.equal(banner.hidden, false);
   assert.match(banner.textContent, /Последний начатый шаг: Файл готов onnx\/decoder_model_merged_quantized\.onnx \(476 МБ\)/);
   assert.match(banner.textContent, /NLLB-200/);
+  assert.match(banner.textContent, /была в другом приложении/);
+  assert.match(createJournal(store).text(), /Ушла со страницы посреди проверки/);
+  assert.match(createJournal(store).text(), /страница была скрыта/);
   const third = await openPage(store, () => {});
   assert.equal(third.doc.getElementById('crash').hidden, true, 'плашка показывается один раз');
 }

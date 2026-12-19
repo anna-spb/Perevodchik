@@ -4,7 +4,7 @@
 import { createJournal, fmtMB } from './journal.mjs';
 import { PHRASES, checkMeaning } from './phrases.mjs';
 
-export const VERSION = '19 дек, 18:15';
+export const VERSION = '19 дек, 18:25';
 const J = createJournal(localStorage);
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -86,7 +86,8 @@ function showCrashBanner() {
   box.innerHTML = '<b>Прошлый запуск оборвался.</b><br>Проверка: ' + esc(c.candidate) +
     '<br>Последний начатый шаг: <b>' + esc(c.stage) + '</b>' + (c.stageInfo ? ' (' + esc(c.stageInfo) + ')' : '') +
     '<br>Через ' + c.secAfterStart + ' с после старта; после этого шага вкладка прожила ещё ≈' + c.secAliveAfterStage + ' с' +
-    (c.lastError ? '<br>Последняя ошибка: ' + esc(c.lastError) : '<br>Ошибки страница не получила — так iOS сбрасывает вкладку по памяти.') +
+    (c.hidden ? '<br><b>Ты в это время была в другом приложении</b> — iOS убивает тяжёлые скрытые вкладки, так что это не обязательно предел памяти. Запусти ещё раз и не уходи со страницы.' : '') +
+    (c.lastError ? '<br>Последняя ошибка: ' + esc(c.lastError) : (c.hidden ? '' : '<br>Ошибки страница не получила — так iOS сбрасывает вкладку по памяти.')) +
     '<br><small>Это было ' + (age < 1 ? 'только что' : age + ' мин назад') + '. Всё записано в журнал ниже — нажми «Отправить журнал».</small>';
   box.hidden = false;
   J.acknowledge();
@@ -104,7 +105,8 @@ async function run(c) {
   }
   const env = await snapshotEnv();
   J.startRun(c.title, Object.assign({ version: VERSION }, env, file ? { file: file.name, fileMB: Math.round(file.size / 1048576) } : {}));
-  heartbeat = setInterval(() => J.alive(), 2000);
+  heartbeat = setInterval(() => J.alive(document.visibilityState === 'visible'), 2000);
+  $('stay').hidden = false;
   try { const p = await navigator.storage.persist(); note('Хранилище закреплено', String(p)); } catch {}
   try {
     if (c.kind === 'tf') await runTf(c);
@@ -114,7 +116,7 @@ async function run(c) {
     fail('Остановилось', (err && (err.message || err)) + '');
     J.finish({ error: String(err && err.message || err) });
   } finally {
-    clearInterval(heartbeat); heartbeat = null;
+    clearInterval(heartbeat); heartbeat = null; $('stay').hidden = true;
     if (worker) { worker.terminate(); worker = null; }
     if (wll) { try { await wll.exit(); } catch {} wll = null; }
     busy = false; setButtons(false); renderJournal();
@@ -134,7 +136,7 @@ function addRow(i, p, out, ms) {
 function summary(times, bad, loadMs) {
   const avg = times.reduce((a, b) => a + b, 0) / Math.max(1, times.length);
   const s = 'Готово: ' + times.length + ' фраз, в среднем ' + (avg / 1000).toFixed(1) + ' с на фразу, с замечаниями ' + bad + (loadMs ? '. Загрузка ' + (loadMs / 1000).toFixed(0) + ' с' : '');
-  setStatus(s); J.finish({ phrases: times.length, avgSec: +(avg / 1000).toFixed(2), flagged: bad, loadSec: loadMs ? Math.round(loadMs / 1000) : undefined });
+  setStatus(s); const sm = document.createElement('div'); sm.className = 'summary'; sm.textContent = s; $('results').prepend(sm); J.finish({ phrases: times.length, avgSec: +(avg / 1000).toFixed(2), flagged: bad, loadSec: loadMs ? Math.round(loadMs / 1000) : undefined });
 }
 
 function runTf(c) {
@@ -238,7 +240,11 @@ export async function init() {
   window.addEventListener('error', (e) => J.error('Ошибка страницы', (e.message || '') + ' ' + (e.filename || '') + ':' + (e.lineno || '')));
   window.addEventListener('unhandledrejection', (e) => J.error('Необработанный отказ', String(e.reason && (e.reason.message || e.reason))));
   window.addEventListener('pagehide', () => J.note('Страница скрывается (pagehide)'));
-  document.addEventListener('visibilitychange', () => J.note('Видимость: ' + document.visibilityState));
+  document.addEventListener('visibilitychange', () => {
+    const vis = document.visibilityState === 'visible';
+    J.visibility(vis);
+    J.note(busy ? (vis ? 'Вернулась на страницу посреди проверки' : 'Ушла со страницы посреди проверки — iOS может убить вкладку') : 'Видимость: ' + document.visibilityState);
+  });
   showCrashBanner();
   const list = $('cands');
   for (const c of CANDIDATES) {

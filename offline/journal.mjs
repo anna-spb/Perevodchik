@@ -38,17 +38,28 @@ export function createJournal(storage, now = () => Date.now()) {
     note(stage, info) { return add('note', stage, info); },
     error(stage, info) { const run = read(KEY_RUN, null); if (run && !run.finished) { run.lastError = String(info).slice(0, MAX_LINE); write(KEY_RUN, run); } return add('error', stage, info); },
     // Пульс раз в пару секунд: по нему видно, сколько вкладка прожила после последнего шага.
-    alive() { const run = read(KEY_RUN, null); if (run && !run.finished) { run.alive = now(); write(KEY_RUN, run); } },
+    alive(visible) { const run = read(KEY_RUN, null); if (run && !run.finished) { run.alive = now(); if (visible !== undefined) run.visible = visible; write(KEY_RUN, run); } },
+    // Запомнить, что страницу скрыли/вернули посреди шага: iOS охотно убивает скрытую тяжёлую вкладку.
+    visibility(visible) { const run = read(KEY_RUN, null); if (run && !run.finished) { run.visible = visible; if (!visible) run.hiddenAt = now(); write(KEY_RUN, run); } },
     finish(result) { const run = read(KEY_RUN, null); if (run) { run.finished = true; run.result = result; run.ended = now(); write(KEY_RUN, run); } add('run', 'Конец: ' + (run ? run.candidate : '?'), result); },
     // Если прошлый запуск не дошёл до finish — вкладку оборвали. Возвращает описание или null.
     interrupted() {
       const run = read(KEY_RUN, null);
       if (!run || run.finished) return null;
       return { candidate: run.candidate, stage: run.stage, stageInfo: run.stageInfo, stageAt: run.stageAt, alive: run.alive, started: run.started,
-        secAfterStart: Math.round((run.stageAt - run.started) / 1000), secAliveAfterStage: Math.round((run.alive - run.stageAt) / 1000), lastError: run.lastError, env: run.env };
+        secAfterStart: Math.round((run.stageAt - run.started) / 1000), secAliveAfterStage: Math.round((run.alive - run.stageAt) / 1000), lastError: run.lastError, env: run.env,
+      hidden: run.visible === false, hiddenAt: run.hiddenAt };
     },
     // Отметить обрыв как увиденный (чтобы не показывать его снова после следующего успешного запуска).
-    acknowledge() { const run = read(KEY_RUN, null); if (run && !run.finished) { add('crash', 'Прошлый запуск оборвался на шаге: ' + run.stage, run.stageInfo || ''); run.finished = true; run.result = 'оборвался'; write(KEY_RUN, run); } },
+    acknowledge() {
+      const run = read(KEY_RUN, null);
+      if (run && !run.finished) {
+        const alive = Math.round((run.alive - run.stageAt) / 1000);
+        const where = run.visible === false ? 'страница была скрыта (ушла в другое приложение) с ' + new Date(run.hiddenAt || run.alive).toTimeString().slice(0, 8) : 'страница была на экране';
+        add('crash', 'Прошлый запуск оборвался на шаге: ' + run.stage, (run.stageInfo ? run.stageInfo + '; ' : '') + 'после шага вкладка прожила ещё ≈' + alive + ' с; ' + where);
+        run.finished = true; run.result = 'оборвался'; write(KEY_RUN, run);
+      }
+    },
     clear() { entries = []; try { storage.removeItem(KEY_LOG); storage.removeItem(KEY_RUN); } catch {} },
     text() {
       const pad = n => String(n).padStart(2, '0');

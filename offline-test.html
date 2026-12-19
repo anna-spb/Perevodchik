@@ -24,6 +24,9 @@
   .tools { display:flex; gap:8px; margin:14px 0 6px; } .tools button { text-align:center; }
   #journal { white-space:pre-wrap; font:11px/1.35 ui-monospace, Menlo, monospace; max-height:320px; overflow:auto; border:1px solid var(--line); border-radius:8px; padding:8px; }
   #dump { width:100%; height:200px; font-size:11px; }
+  .stay { position:sticky; top:0; z-index:5; background:#ffcc00; color:#111; font-weight:700; font-size:17px; padding:12px; border-radius:10px; margin:10px 0; }
+  .summary { font-size:18px; font-weight:700; margin:12px 0 6px; }
+  .out { font-size:19px; }
 </style>
 </head>
 <body>
@@ -31,6 +34,7 @@
 <div id="ver"></div>
 <div id="env">Смотрю, что умеет этот Safari…</div>
 <div id="crash" hidden></div>
+<div id="stay" class="stay" hidden>Не уходи со страницы и не гаси экран, пока не появятся переводы. В фоне iOS убивает тяжёлую вкладку.</div>
 
 <div class="filebox">
   <label><b>Файл модели GGUF</b> (для Hy-MT3): <input id="gguf" type="file"></label>
