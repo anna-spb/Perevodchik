@@ -1,0 +1,132 @@
+// Hebrew speech recognition on the phone itself.
+// Model: ivrit.ai Zipformer2 66M streaming Hebrew (CC BY 4.0, https://huggingface.co/ivrit-ai/zipformer2-66m-streaming-he).
+// Engine: sherpa-onnx v1.13.7 WebAssembly (Apache-2.0, https://github.com/k2-fsa/sherpa-onnx).
+// Sound never leaves the phone: this worker gets 16 kHz samples and sends back text only.
+'use strict';
+const VENDOR = new URL('vendor/sherpa-1.13.7/', self.location.href);
+const DEFAULT_BASES = [
+  'https://huggingface.co/ivrit-ai/zipformer2-66m-streaming-he/resolve/main/sherpa-onnx/',
+  'https://huggingface.co/thewh1teagle/zipformer2-66m-streaming-he/resolve/main/sherpa-onnx/',
+];
+const FILES = ['tokens.txt', 'decoder.int8.onnx', 'joiner.int8.onnx', 'encoder.int8.onnx'];
+const CACHE = 'perevodchik-ivrit-zipformer-v1';
+const send = (type, extra) => postMessage(Object.assign({ type }, extra || {}));
+
+let M = null, recognizer = null, stream = null, creating = null;
+let lastPartial = '', audioSec = 0, busySec = 0, segStart = 0;
+
+async function fileBytes(cache, name, bases, done, total) {
+  const key = 'https://model.local/' + name;
+  if (cache) {
+    const hit = await cache.match(key).catch(() => null);
+    if (hit) {
+      const want = +hit.headers.get('x-len');
+      const buf = await hit.arrayBuffer().catch(() => null);
+      if (buf && buf.byteLength && buf.byteLength === want) return { bytes: new Uint8Array(buf), cached: true };
+      await cache.delete(key).catch(() => {});
+    }
+  }
+  let lastErr = null;
+  for (const base of bases) {
+    try {
+      const r = await fetch(base + name, { credentials: 'omit', mode: 'cors' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const len = +r.headers.get('content-length') || 0;
+      let buf;
+      if (r.body && r.body.getReader) {
+        const rd = r.body.getReader(), parts = []; let got = 0, shown = 0;
+        for (;;) {
+          const { done: end, value } = await rd.read(); if (end) break;
+          parts.push(value); got += value.length;
+          if (got - shown > 2e6) { shown = got; send('progress', { message: 'Скачиваю распознавание иврита: ' + Math.round((done + got) / 1e6) + ' из ≈' + Math.round(total / 1e6) + ' МБ (один раз)…' }); }
+        }
+        buf = new Uint8Array(got); let o = 0; for (const p of parts) { buf.set(p, o); o += p.length; }
+      } else buf = new Uint8Array(await r.arrayBuffer());
+      if (len && buf.length !== len) throw new Error('файл пришёл не целиком');
+      if (!buf.length) throw new Error('пустой файл');
+      if (cache) await cache.put(key, new Response(buf, { headers: { 'x-len': String(buf.length), 'content-type': 'application/octet-stream' } })).catch(() => {});
+      return { bytes: buf, cached: false };
+    } catch (e) { lastErr = e; }
+  }
+  throw new Error('не скачался ' + name + ' (' + (lastErr && lastErr.message || lastErr) + ')');
+}
+
+async function create(opts) {
+  if (recognizer) return;
+  const t0 = Date.now();
+  send('progress', { message: 'Загружаю движок распознавания…' });
+  const wasm = await fetch(new URL('sherpa-onnx.wasm', VENDOR).href).then(r => { if (!r.ok) throw new Error('нет движка (HTTP ' + r.status + ')'); return r.arrayBuffer(); });
+  importScripts(new URL('sherpa-onnx-wasm-web.js', VENDOR).href, new URL('sherpa-onnx-asr.js', VENDOR).href);
+  M = await self.createSherpaModule({ wasmBinary: new Uint8Array(wasm), print: () => {}, printErr: () => {} });
+  const cache = self.caches ? await self.caches.open(CACHE).catch(() => null) : null;
+  const bases = (opts && opts.bases) || DEFAULT_BASES;
+  let done = 0, fromNet = false;
+  const TOTAL = 72.3e6;
+  const files = (opts && opts.files) || FILES; // tests swap in another model
+  for (const name of files) {
+    const { bytes, cached } = await fileBytes(cache, name, bases, done, TOTAL);
+    if (!cached) fromNet = true;
+    done += bytes.length;
+    M.FS.writeFile('/' + name, bytes);
+  }
+  send('progress', { message: 'Запускаю распознавание иврита…' });
+  const cfg = {
+    featConfig: { sampleRate: 16000, featureDim: 80 },
+    modelConfig: {
+      transducer: { encoder: '/encoder.int8.onnx', decoder: '/decoder.int8.onnx', joiner: '/joiner.int8.onnx' },
+      tokens: '/tokens.txt', numThreads: 1, provider: 'cpu', debug: 0, modelType: 'zipformer2',
+    },
+    decodingMethod: 'greedy_search', maxActivePaths: 4, enableEndpoint: 1,
+    // a phrase ends after 0.6 s of quiet once words were heard; a phrase longer than `maxSec` is cut anyway
+    rule1MinTrailingSilence: 2.0, rule2MinTrailingSilence: (opts && opts.pause) || 0.6, rule3MinUtteranceLength: (opts && opts.maxSec) || 12,
+  };
+  if (opts && opts.modelConfig) cfg.modelConfig = opts.modelConfig;
+  recognizer = createOnlineRecognizer(M, cfg);
+  for (const name of files) { try { M.FS.unlink('/' + name); } catch (_) {} } // the engine holds its own copy now
+  send('ready', { ms: Date.now() - t0, fromNet });
+}
+
+const textOf = r => String(r && (typeof r === 'string' ? JSON.parse(r).text : r.text) || '').trim();
+function decode(samples) {
+  const t = performance.now();
+  stream.acceptWaveform(16000, samples);
+  for (let i = 0; recognizer.isReady(stream) && i < 400; i++) recognizer.decode(stream);
+  busySec += (performance.now() - t) / 1000; audioSec += samples.length / 16000;
+}
+function endPhrase(reason) {
+  const text = textOf(recognizer.getResult(stream));
+  if (text) send('final', { text, reason, audioAt: audioSec, startAt: segStart });
+  recognizer.reset(stream); lastPartial = ''; segStart = audioSec;
+  send('partial', { text: '' });
+}
+
+let chain = Promise.resolve(), n = 0;
+onmessage = ({ data: d }) => {
+  chain = chain.then(async () => {
+    if (d.type === 'init') { if (!creating) creating = create(d.opts).catch(e => { creating = null; throw e; }); await creating; return; }
+    if (!recognizer) return;
+    if (d.type === 'start') { if (stream) stream.free(); stream = recognizer.createStream(); lastPartial = ''; audioSec = busySec = segStart = 0; n = 0; return; }
+    if (d.type === 'audio' && stream) {
+      decode(d.samples);
+      if (recognizer.isEndpoint(stream)) endPhrase('pause');
+      else {
+        const p = textOf(recognizer.getResult(stream));
+        if (p !== lastPartial) { lastPartial = p; send('partial', { text: p, audioAt: audioSec }); }
+      }
+      if (++n % 20 === 0) send('speed', { rtf: audioSec ? busySec / audioSec : 0, audioSec });
+      return;
+    }
+    if (d.type === 'cut' && stream) { endPhrase('cut'); return; }
+    if (d.type === 'finish') {
+      if (stream) {
+        decode(new Float32Array(16000 * 0.8));
+        stream.inputFinished();
+        for (let i = 0; recognizer.isReady(stream) && i < 400; i++) recognizer.decode(stream);
+        const text = textOf(recognizer.getResult(stream));
+        if (text) send('final', { text, reason: 'stop', audioAt: audioSec, startAt: segStart });
+        stream.free(); stream = null;
+      }
+      send('finished');
+    }
+  }).catch(e => send('error', { message: String(e && e.message || e) }));
+};

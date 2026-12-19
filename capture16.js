@@ -1,0 +1,29 @@
+// Microphone -> 16 kHz mono in 100 ms pieces for the on-phone recognizer (AudioWorklet).
+class Capture16 extends AudioWorkletProcessor {
+  constructor() {
+    super(); this.step = sampleRate / 16000; this.left = this.step; this.sum = 0; this.buf = new Float32Array(1600); this.i = 0; this.stopping = false;
+    this.port.onmessage = ({ data }) => {
+      if (data !== 'flush') return;
+      this.stopping = true;
+      if (this.i) { const tail = this.buf.slice(0, this.i); this.port.postMessage(tail, [tail.buffer]); }
+      this.port.postMessage('flushed');
+    };
+  }
+  process(inputs) {
+    if (this.stopping) return false;
+    const ch = inputs[0], x = ch && ch[0]; if (!x) return true;
+    for (let f = 0; f < x.length; f++) {
+      let s = 0; for (let c = 0; c < ch.length; c++) s += ch[c][f] / ch.length;
+      let rest = 1;
+      while (rest > 1e-7) {
+        const u = Math.min(rest, this.left); this.sum += s * u; rest -= u; this.left -= u;
+        if (this.left < 1e-7) {
+          this.buf[this.i++] = this.sum / this.step; this.left = this.step; this.sum = 0;
+          if (this.i === this.buf.length) { this.port.postMessage(this.buf, [this.buf.buffer]); this.buf = new Float32Array(1600); this.i = 0; }
+        }
+      }
+    }
+    return true;
+  }
+}
+registerProcessor('capture16', Capture16);

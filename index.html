@@ -35,6 +35,9 @@ footer{padding:10px 14px calc(10px + env(safe-area-inset-bottom));border-top:1px
 input,textarea,select{font:inherit;font-size:16px;min-height:44px;padding:6px 10px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--ink);width:100%}
 textarea{min-height:70px}
 .ru.wait{opacity:.5}
+.e .ms{font-size:12px;color:var(--mute);font-weight:400;margin-left:6px;white-space:nowrap}
+.e.part .he{font-size:15px}
+.e.part .ru{opacity:.6;font-style:italic}
 small{color:var(--mute)}
 details{font-size:15px}
 </style>
@@ -57,7 +60,7 @@ details{font-size:15px}
     <button id="clr">Новая встреча</button>
   </div>
   <details id="set">
-    <summary>Настройки <span style="opacity:.55;font-size:.8em">· версия 14 дек, 16:30</span></summary>
+    <summary>Настройки <span style="opacity:.55;font-size:.8em">· версия <span id="ver"></span></span></summary>
     <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
       <div class="row"><input id="key" type="password" placeholder="Ключ Gemini (AIza…)" autocomplete="off"><button id="savek">Сохранить и проверить</button></div>
       <label><small>Модель, которая распознаёт звук</small><select id="model"></select></label>
@@ -65,10 +68,18 @@ details{font-size:15px}
       <div class="row"><button id="probe">Проверить все модели ключа</button></div>
       <small>✓ бесплатно отвечает на твоём ключе. 🔒 Google даёт её только с оплатой: на бесплатном ключе у неё лимит 0. ⏳ бесплатный лимит на сегодня кончился, обнулится в 10:00. Выбранная модель закрепляется; другую я беру сама, только если у выбранной кончился лимит.</small>
       <label><small>Режим перевода</small>
-        <select id="mode"><option value="chunks" selected>Кусками: обычная модель Gemini</option><option value="live">Потоком: Gemini Live Translate (переводит через английский)</option></select></label>
-      <label><small>Задержка: длиннее кусок = точнее и меньше запросов, короче = быстрее</small>
+        <select id="mode"><option value="stream" selected>Поток: иврит распознаёт сам телефон (ivrit.ai), Gemini переводит текст</option><option value="chunks">Кусками: звук уходит в Gemini (старый режим)</option><option value="live">Потоком: Gemini Live Translate (переводит через английский)</option></select></label>
+      <div id="streamset" style="display:flex;flex-direction:column;gap:8px">
+        <label><small>Черновой русский, пока человек ещё говорит</small>
+          <select id="draft"><option value="0">Выключен: только после конца фразы</option><option value="2">Каждые 2 с (больше запросов)</option><option value="3" selected>Каждые 3 с</option><option value="5">Каждые 5 с (экономно)</option></select></label>
+        <label><small>Конец фразы: сколько тишины ждать</small>
+          <select id="pause"><option value="0.4">0.4 с: быстрее, но фразы рвутся</option><option value="0.6" selected>0.6 с</option><option value="0.9">0.9 с: фразы целее</option></select></label>
+        <div class="row"><button id="asrget">Скачать распознавание заранее (≈72 МБ, лучше по Wi-Fi)</button></div>
+        <small id="asrnote">В этом режиме звук не уходит с телефона: иврит распознаёт модель ivrit.ai прямо в Safari. В Gemini уходит только готовый текст строки. Модель понимает только иврит: русская и английская речь превращается в неразборчивое.</small>
+      </div>
+      <label class="chunkonly"><small>Задержка: длиннее кусок = точнее и меньше запросов, короче = быстрее</small>
         <select id="chunk"><option value="5">Быстро (≈5–10 с)</option><option value="8" selected>Обычно (≈8–14 с)</option><option value="12">Экономно (≈12–20 с)</option></select></label>
-      <label style="display:flex;gap:8px;align-items:center"><input id="vadon" type="checkbox" style="width:auto;min-height:0" checked><small>Не отправлять куски без голоса (скрип, стук, гул). Детектор голоса работает на телефоне.</small></label>
+      <label class="chunkonly" style="display:flex;gap:8px;align-items:center"><input id="vadon" type="checkbox" style="width:auto;min-height:0" checked><small>Не отправлять куски без голоса (скрип, стук, гул). Детектор голоса работает на телефоне.</small></label>
       <label style="display:flex;gap:8px;align-items:center"><input id="ns" type="checkbox" style="width:auto;min-height:0"><small>Шумодав iPhone. Убирает фоновый шум, но может глушить дальние голоса: сравни с ним и без него.</small></label>
       <label><small>О чём встреча (помогает переводу)</small><input id="topic" dir="auto"></label>
       <label><small>Слова, имена и термины встречи (по одному в строке, можно «иврит = русский»)</small><textarea id="gl" dir="auto"></textarea></label>
@@ -76,13 +87,15 @@ details{font-size:15px}
       <details id="errlog"><summary><small>Журнал ошибок (<span id="errn">0</span>)</small></summary>
         <div class="row" style="margin-top:6px"><button id="errcopy">Скопировать журнал</button><button id="errclear">Очистить</button></div>
         <pre id="errtext" style="white-space:pre-wrap;font-size:11px;max-height:260px;overflow:auto;margin:6px 0 0"></pre></details>
-      <small>Ключ хранится только в этом телефоне. Звук кусками уходит в Google Gemini, там распознаётся и переводится. На бесплатном ключе Google может использовать эти записи для улучшения своих моделей, и их могут читать люди.</small>
+      <small>Распознавание иврита: модель <a href="https://huggingface.co/ivrit-ai/zipformer2-66m-streaming-he">ivrit.ai Zipformer2 streaming he</a> (CC BY 4.0, ivrit.ai), движок <a href="https://github.com/k2-fsa/sherpa-onnx">sherpa-onnx</a> 1.13.7 (Apache 2.0).</small>
+      <small>Ключ хранится только в этом телефоне. В старом режиме «Кусками» звук уходит в Google Gemini, там распознаётся и переводится. На бесплатном ключе Google может использовать эти записи для улучшения своих моделей, и их могут читать люди.</small>
     </div>
   </details>
 </footer>
 <script>
 {
 const $ = s => document.querySelector(s);
+const VER = '19 дек, 14:12'; $('#ver').textContent = VER;
 const ls = { get: k => { try { return localStorage.getItem(k); } catch (_) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (_) {} } };
 const API = 'https://generativelanguage.googleapis.com/v1beta/';
 const logEl = $('#log'), st = $('#st'), go = $('#go'), lvl = $('#lvl i');
@@ -90,7 +103,7 @@ const say = (t, bad) => { st.textContent = t; st.className = bad ? 'bad' : ''; }
 
 let key = ls.get('gm-key') || '';
 let entries = []; try { entries = JSON.parse(ls.get('gm-log') || '[]'); } catch (_) {}
-entries.forEach(e => { if (e.wait) { e.ru = '(перевод не пришёл в прошлый раз)'; delete e.wait; delete e.nextTry; } });
+entries.forEach(e => { if (e.wait) { e.ru = e.draft ? e.draft + ' (черновик)' : '(перевод не пришёл в прошлый раз)'; delete e.wait; delete e.nextTry; } delete e.end; delete e.draft; });
 let fs = +ls.get('gm-fs') || 28;
 let models = []; try { models = JSON.parse(ls.get('gm-models') || '[]'); } catch (_) {}
 let model = ls.get('gm-model') || '';
@@ -206,6 +219,7 @@ function showUsage() { const parts = Object.entries(usage.n).map(([m, n]) => m +
 showUsage();
 
 /* ---------- log ---------- */
+let partEl = null; // the phrase being spoken right now (stream mode): Hebrew as heard so far + draft Russian
 const persist = () => ls.set('gm-log', JSON.stringify(entries.slice(-600)));
 let pending = 0;
 function draw() {
@@ -213,10 +227,13 @@ function draw() {
   logEl.innerHTML = '';
   for (const e of entries) {
     const d = document.createElement('div'); d.className = 'e' + (e.sum ? ' sum' : '');
-    const r = document.createElement('div'); r.className = e.wait ? 'ru wait' : 'ru'; r.textContent = e.wait ? 'перевожу…' : e.ru; d.append(r);
+    const r = document.createElement('div'); r.className = e.wait ? 'ru wait' : 'ru'; r.textContent = e.wait ? (e.draft ? e.draft + ' …' : 'перевожу…') : e.ru;
+    if (e.ms !== undefined && !e.wait) { const t = document.createElement('span'); t.className = 'ms'; t.textContent = '⏱ ' + (e.ms / 1000).toFixed(1) + ' с'; r.append(t); }
+    d.append(r);
     if (e.he && e.lang !== 'ru') { const h = document.createElement('div'); h.className = 'he'; h.dir = 'auto'; h.textContent = e.he; d.append(h); }
     logEl.append(d);
   }
+  if (partEl && (partEl.dataset.he || partEl.dataset.ru)) logEl.append(partEl);
   if (pending) { const p = document.createElement('div'); p.className = 'pend'; p.textContent = running ? 'распознаю…' : 'дораспознаю то, что успело записаться до «Стоп»…'; logEl.append(p); }
   if (atBottom) logEl.scrollTop = logEl.scrollHeight;
 }
@@ -239,15 +256,16 @@ function logErr(step, m, msg) {
   const t = Date.now(); errLog.push({ t, d: new Date(t).toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' }), step, m, msg: String(msg).slice(0, 300) });
   errLog = errLog.slice(-20); ls.set('gm-errlog', JSON.stringify(errLog)); showErrLog();
 }
-function showStat() { const u = $('#cnt'); if (u) u.textContent = 'Звук: ' + (used.asr || model) + ' · перевод: ' + (used.tr || tmodel) + '. Кусков: отправлено ' + stat.sent + ', с текстом ' + stat.words + ', неразборчиво ' + stat.unclear + ', пустых ' + stat.empty + ', тишина ' + stat.skip + ', шум без голоса ' + stat.noise + ', переводов ' + stat.tr + ', ошибок ' + stat.err + (stat.lost ? ', потеряно ' + stat.lost : '') + (stat.lastErr ? '. Последняя ошибка: ' + stat.lastErr : ''); }
+function showStat() { if (mode() === 'stream') return showStreamStat(); const u = $('#cnt'); if (u) u.textContent = 'Звук: ' + (used.asr || model) + ' · перевод: ' + (used.tr || tmodel) + '. Кусков: отправлено ' + stat.sent + ', с текстом ' + stat.words + ', неразборчиво ' + stat.unclear + ', пустых ' + stat.empty + ', тишина ' + stat.skip + ', шум без голоса ' + stat.noise + ', переводов ' + stat.tr + ', ошибок ' + stat.err + (stat.lost ? ', потеряно ' + stat.lost : '') + (stat.lastErr ? '. Последняя ошибка: ' + stat.lastErr : ''); }
 
 function rms(f) { let s = 0; for (let i = 0; i < f.length; i++) s += f[i] * f[i]; return Math.sqrt(s / f.length); }
 
 async function start() {
+  if (mode() === 'stream') return streamStart();
   if (!key || (mode() === 'chunks' && !models.length)) { $('#set').open = true; say('Сначала вставь ключ Gemini и нажми «Сохранить и проверить».', true); return; }
   running = true; go.textContent = 'Стоп'; go.className = 'on';
   for (const k in stat) stat[k] = k === 'lastErr' ? '' : 0; used.asr = used.tr = ''; showStat();
-  say('Включаю микрофон (версия 14 дек, 16:30)…');
+  say('Включаю микрофон (версия ' + VER + ')…');
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: false, noiseSuppression: $('#ns').checked, autoGainControl: true } });
   } catch (e) { say('Микрофон не дали: ' + (e && e.name || e) + '. Разреши микрофон для этого сайта в настройках Safari.', true); stopUi(); return; }
@@ -393,6 +411,7 @@ function trPrompt() {
     'Слова-паразиты и повторы (כאילו, יעני, נו, אז, בעצם в роли паразита, like, you know) выкидывай. ' +
     'IT-термины передавай так, как их говорят русские айтишники (тесты, автоматизация, агент, промпт, релиз, баг, пайплайн). Имена людей и названия продуктов не переводи. ' +
     'Строки распознаны машиной и могут содержать ошибки распознавания: если слово явно не вписывается, выбери смысл, который подходит по контексту разговора, но не добавляй того, чего в строке нет. Место с (?) оставь как (?).' +
+    (mode() === 'stream' ? '\nСтроки распознаны прямо на телефоне моделью, которая знает только иврит: в них нет знаков препинания, английские слова и термины могут быть записаны ивритскими буквами (דיפלוי = deploy, פרודקשן = production), а русская или английская речь превращается в бессмысленный набор ивритских слов. Строку, в которой нет смысла, переведи как «(неразборчиво)», ничего не выдумывай. Отрицания, числа, время и даты передавай точно.' : '') +
     (topic() ? '\nО чём встреча: ' + topic() : '') + (g ? '\nГлоссарий встречи:\n' + g : '');
 }
 function sysPrompt() { return trPrompt(); }
@@ -489,7 +508,7 @@ const nextAt = {}; // model -> earliest time for its next request (free tier all
 const shortErr = e => e.name === 'AbortError' ? 'не ответила вовремя' : String(e.message || e).replace(/\s+/g, ' ').slice(0, 140);
 // One request to Gemini. Switches models at once on overload, slowness or limits, never waits
 // longer than `limit` ms in total, and throws with the last error if nothing answered.
-async function ask(parts, spec, limit) {
+async function ask(parts, spec, limit, gap) {
   const isT = spec === TR, pinned = () => isT ? tmodel : model, what = isT ? 'Перевод' : 'Звук';
   const end = Date.now() + (limit || (isT ? 25000 : 40000));
   let last = null, tries = 0, forced = false;
@@ -504,7 +523,7 @@ async function ask(parts, spec, limit) {
     }
     const wait = (nextAt[m] || 0) - Date.now(); if (wait > 0) await sleep(Math.min(wait, Math.max(0, end - Date.now() - 1500)));
     const left = end - Date.now(); if (left < 1500) break;
-    nextAt[m] = Date.now() + 4200;
+    nextAt[m] = Date.now() + (gap || 4200);
     const ac = new AbortController(), to = setTimeout(() => ac.abort(), Math.min(isT ? 8000 : 15000, left));
     try {
       const t = await callGemini(m, parts, spec, ac.signal);
@@ -556,6 +575,7 @@ async function transcribeNext() {
 
 // Step 2: words -> Russian, all waiting lines in one request, with the conversation before them.
 async function translateWaiting() {
+  if (mode() === 'stream') { const m = usable(tmodel), w = m ? (nextAt[m] || 0) - Date.now() : 0; if (w > 0) await sleep(Math.min(w, 1500)); } // lines that end meanwhile go in the same request
   const now = Date.now(), todo = entries.filter(e => e.wait && !(e.nextTry > now)).slice(0, 6);
   if (!todo.length) return;
   const first = entries.indexOf(todo[0]);
@@ -564,12 +584,12 @@ async function translateWaiting() {
     'Переведи ' + (todo.length > 1 ? 'эти строки (их ' + todo.length + ')' : 'эту строку') + ':\n' + todo.map((e, i) => (i + 1) + '. ' + e.he).join('\n');
   draw();
   try {
-    const ru = parseRu(await ask([{ text }], TR), todo.length);
-    todo.forEach((e, i) => { e.ru = ru[i] || '(?)'; delete e.wait; });
+    const ru = parseRu(await ask([{ text }], TR, 0, mode() === 'stream' ? 900 : 0), todo.length);
+    todo.forEach((e, i) => { if (!e.wait) return; e.ru = ru[i] || '(?)'; delete e.wait; delete e.draft; if (e.end) { e.ms = Math.max(0, performance.now() - e.end); delete e.end; streamStat.ms.push(e.ms); } });
     stat.tr++;
   } catch (e) {
     todo.forEach(x => { x.fails = (x.fails || 0) + 1;
-      if (x.fails >= 2 || e.final || [400, 401, 403].includes(e.status)) { x.ru = '(перевод не пришёл: ' + e.message + ')'; delete x.wait; delete x.nextTry; } else x.nextTry = Date.now() + 5000; });
+      if (x.fails >= 2 || e.final || [400, 401, 403].includes(e.status)) { x.ru = x.draft ? x.draft + ' (черновик; чистовой перевод не пришёл)' : '(перевод не пришёл: ' + e.message + ')'; delete x.wait; delete x.nextTry; delete x.draft; delete x.end; } else x.nextTry = Date.now() + (mode() === 'stream' ? 1500 : 5000); });
   }
   showStat(); persist(); draw();
 }
@@ -601,8 +621,8 @@ function stopUi() {
   proc = src = stream = ctx = lock = null; lvl.style.width = '0';
   if (startedAt) { const min = Math.round((Date.now() - startedAt) / 60000); if (st.className !== 'bad') say('Остановлено. Слушала ' + min + ' мин.'); startedAt = 0; }
 }
-function stop() { if (curSpeech >= 0.7) cut(); else { cur = []; curLen = curSpeech = silentRun = 0; } stopUi(); }
-go.onclick = () => running ? stop() : start();
+function stop() { if (mode() === 'stream' || streamOn) return streamStop(); if (curSpeech >= 0.7) cut(); else { cur = []; curLen = curSpeech = silentRun = 0; } stopUi(); }
+go.onclick = () => (running || streamOn) ? stop() : start();
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && running) {
     if (!lock && navigator.wakeLock) navigator.wakeLock.request('screen').then(l => lock = l, () => {});
@@ -616,9 +636,10 @@ document.addEventListener('visibilitychange', () => {
 // Text out: serverContent.inputTranscription (Hebrew) and serverContent.outputTranscription (Russian).
 const LIVE_MODEL = 'gemini-3.5-live-translate-preview';
 const mode = () => ($('#mode') && $('#mode').value) || 'chunks';
-if (ls.get('gm-mode-v') !== '2') { ls.set('gm-mode', 'chunks'); ls.set('gm-mode-v', '2'); }
+if (ls.get('gm-mode-v') !== '3') { ls.set('gm-mode', 'stream'); ls.set('gm-mode-v', '3'); } // 19 Dec: on-phone Hebrew recognition is the new default
 $('#mode').value = ls.get('gm-mode') || 'chunks';
-$('#mode').onchange = () => ls.set('gm-mode', $('#mode').value);
+const showModeSet = () => { const st = mode() === 'stream'; $('#streamset').style.display = st ? 'flex' : 'none'; document.querySelectorAll('.chunkonly').forEach(x => x.style.display = st ? 'none' : ''); };
+$('#mode').onchange = () => { ls.set('gm-mode', $('#mode').value); showModeSet(); if (mode() === 'stream') asrWarm(); };
 let liveLast = 0;
 setInterval(() => { if (liveCur && Date.now() - liveLast > 1800) liveBreak(); }, 500); // a pause also ends the paragraph
 let ws = null, wsReady = false, liveCur = null, liveFails = [], liveAlt = +(ls.get('gm-live-alt') || 1), drawT = 0, pcmBuf = [], pcmLen = 0;
@@ -694,6 +715,194 @@ function downsample16(f, from) {
   return out;
 }
 
+/* ---------- stream mode: Hebrew recognized on the phone, finished text translated by Gemini ---------- */
+// Recognition: ivrit.ai Zipformer2 66M streaming (CC BY 4.0) in sherpa-onnx WebAssembly, inside asr-worker.js.
+// Sound stays on the phone. Each finished phrase goes to Gemini as text; while a phrase is still being
+// spoken, the words heard so far are sent now and then for a draft Russian line, replaced by the final one.
+let asr = null, asrReady = false, asrLive = false, asrInit = null, streamOn = false, node = null, preBuf = [], preLen = 0;
+let flushed = null, finishedCb = null, partial = '', phraseNo = 0, draftTimer = 0;
+const streamStat = { phrases: 0, rtf: 0, drafts: 0, draftHits: 0, ms: [] };
+const draft = { src: '', ru: '', no: -1, busy: false, at: 0, pauseUntil: 0 };
+const normHe = t => String(t || '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
+function asrWorker() {
+  if (asr) return asr;
+  asr = new Worker('asr-worker.js');
+  asr.onmessage = ({ data }) => onAsr(data);
+  asr.onerror = e => asrFail('движок упал' + (e && e.message ? ': ' + e.message : ''));
+  return asr;
+}
+function asrWarm(quiet) { // loads the recognizer once; resolves when it can take sound
+  if (asrReady) return Promise.resolve();
+  if (asrInit) { if (!quiet) asrInit.quiet = false; return asrInit.p; }
+  let ok, no; const p = new Promise((a, b) => { ok = a; no = b; }); p.catch(() => {});
+  asrInit = { p, ok, no, quiet: !!quiet };
+  asrWorker().postMessage({ type: 'init', opts: { pause: +$('#pause').value || 0.6 } });
+  return p;
+}
+function asrFail(msg) {
+  logErr('Распознавание', 'ivrit.ai', msg);
+  const net = /скачался|fetch|network|load failed|HTTP/i.test(msg);
+  say('Распознавание иврита не запустилось: ' + msg + (net ? '. Модель качается с huggingface.co один раз: проверь интернет и нажми «Слушать» ещё раз.' : '. Можно переключить режим на «Кусками» в настройках.'), true);
+  if (asrInit) { asrInit.no(new Error(msg)); asrInit = null; }
+  try { asr && asr.terminate(); } catch (_) {}
+  asr = null; asrReady = asrLive = false;
+  if (streamOn) { streamOn = running = false; go.textContent = 'Слушать'; go.className = 'main'; stopMic(); }
+}
+function onAsr(d) {
+  if (d.type === 'progress') { if (streamOn || (asrInit && !asrInit.quiet)) say(d.message); return; }
+  if (d.type === 'ready') {
+    asrReady = true; ls.set('st-asr-ok', '1');
+    const quiet = asrInit && asrInit.quiet;
+    if (asrInit) { asrInit.ok(); asrInit = null; }
+    if (!streamOn && !quiet) say('Распознавание иврита готово' + (d.fromNet ? ' и сохранено в телефоне' : '') + '. Нажми «Слушать».');
+    return;
+  }
+  if (d.type === 'error') { asrFail(d.message); return; }
+  if (d.type === 'partial') { partial = d.text || ''; showPartial(); maybeDraft(); return; }
+  if (d.type === 'final') { onFinal(d.text); return; }
+  if (d.type === 'speed') { streamStat.rtf = d.rtf; showStreamStat(); return; }
+  if (d.type === 'finished') { const f = finishedCb; finishedCb = null; f && f(); }
+}
+
+function level(f) { lvl.style.width = Math.min(100, rms(f) * 400) + '%'; }
+function onPcm(f) {
+  level(f);
+  if (asrLive) { asr.postMessage({ type: 'audio', samples: f }, [f.buffer]); return; }
+  preBuf.push(f); preLen += f.length; // said before the recognizer was ready: keep the last 20 s
+  while (preLen > 16000 * 20) preLen -= preBuf.shift().length;
+}
+async function streamStart() {
+  streamOn = running = true; go.textContent = 'Стоп'; go.className = 'on';
+  partial = ''; phraseNo = 0; resetDraft(); preBuf = []; preLen = 0; stat.lastErr = ''; used.tr = '';
+  Object.assign(streamStat, { phrases: 0, rtf: 0, drafts: 0, draftHits: 0, ms: [] }); showStreamStat();
+  say('Включаю микрофон (версия ' + VER + ')…');
+  try { ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { say('Звук в этом браузере не запускается: ' + e.message, true); streamOn = running = false; go.textContent = 'Слушать'; go.className = 'main'; return; }
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: false, noiseSuppression: $('#ns').checked, autoGainControl: true } }); }
+  catch (e) { say('Микрофон не дали: ' + (e && e.name || e) + '. Разреши микрофон для этого сайта в настройках Safari.', true); streamOn = running = false; go.textContent = 'Слушать'; go.className = 'main'; stopMic(); return; }
+  if (!streamOn) { stopMic(); return; }
+  try { lock = await navigator.wakeLock.request('screen'); } catch (_) {}
+  if (ctx.state === 'suspended') try { await ctx.resume(); } catch (_) {}
+  src = ctx.createMediaStreamSource(stream);
+  const mute = ctx.createGain(); mute.gain.value = 0; mute.connect(ctx.destination);
+  try {
+    await ctx.audioWorklet.addModule('capture16.js');
+    node = new AudioWorkletNode(ctx, 'capture16');
+    node.port.onmessage = ({ data }) => { if (data === 'flushed') { const f = flushed; flushed = null; f && f(); return; } onPcm(data); };
+    src.connect(node); node.connect(mute);
+  } catch (_) { // no AudioWorklet: the older way
+    node = null; proc = ctx.createScriptProcessor(4096, 1, 1);
+    proc.onaudioprocess = ev => onPcm(downsample16(new Float32Array(ev.inputBuffer.getChannelData(0)), ctx.sampleRate));
+    src.connect(proc); proc.connect(mute);
+  }
+  startedAt = Date.now();
+  if (!asrReady) say(ls.get('st-asr-ok') === '1' ? 'Запускаю распознавание иврита… Микрофон уже пишет.' : 'Первый запуск: скачиваю распознавание иврита (≈72 МБ, один раз). Микрофон уже пишет.');
+  try { await asrWarm(); } catch (_) { return; } // asrFail has told what went wrong
+  if (!streamOn) return;
+  asr.postMessage({ type: 'start' }); asrLive = true;
+  for (const f of preBuf) asr.postMessage({ type: 'audio', samples: f }, [f.buffer]);
+  preBuf = []; preLen = 0;
+  say(key ? 'Слушаю. Иврит появляется строкой по ходу речи, русский следом.' : 'Слушаю, но ключа Gemini нет: покажу только иврит. Ключ вставляется в настройках.', !key);
+}
+function stopMic() {
+  try { node && node.disconnect(); proc && proc.disconnect(); src && src.disconnect(); } catch (_) {}
+  try { stream && stream.getTracks().forEach(t => t.stop()); } catch (_) {}
+  try { ctx && ctx.close(); } catch (_) {}
+  try { lock && lock.release(); } catch (_) {}
+  node = proc = src = stream = ctx = lock = null; lvl.style.width = '0';
+}
+async function streamStop() {
+  if (!streamOn) return;
+  streamOn = running = false; go.textContent = 'Слушать'; go.className = 'main';
+  if (node) await new Promise(r => { flushed = r; try { node.port.postMessage('flush'); } catch (_) { r(); } setTimeout(r, 400); }); // the last 0.1 s of sound
+  stopMic(); preBuf = []; preLen = 0;
+  if (asrLive && asr) { asrLive = false; await new Promise(r => { finishedCb = r; asr.postMessage({ type: 'finish' }); setTimeout(r, 6000); }); }
+  asrLive = false; partial = ''; resetDraft(); showPartial();
+  if (startedAt) { const min = Math.round((Date.now() - startedAt) / 60000); if (st.className !== 'bad') say('Остановлено. Слушала ' + min + ' мин.'); startedAt = 0; }
+  showStreamStat();
+}
+
+function onFinal(text) {
+  const no = phraseNo++;
+  partial = '';
+  const e = { he: text, ru: '', wait: 1, t: Date.now(), end: performance.now(), no };
+  streamStat.phrases++;
+  if (draft.no === no && draft.ru) {
+    if (normHe(draft.src) === normHe(text)) { e.ru = draft.ru; e.ms = 0; delete e.wait; delete e.end; streamStat.draftHits++; streamStat.ms.push(0); }
+    else e.draft = draft.ru;
+  }
+  resetDraft(true);
+  if (!key && e.wait) { e.ru = '(перевода нет: не вставлен ключ Gemini)'; delete e.wait; delete e.end; }
+  entries.push(e); persist(); showPartial(); draw(); showStreamStat();
+  if (e.wait) trLoop();
+}
+function resetDraft(keepBusy) { draft.src = ''; draft.ru = ''; draft.no = -1; if (!keepBusy) { draft.busy = false; } clearTimeout(draftTimer); }
+function onDraft(no, srcText, ru) {
+  if (!ru) return;
+  const e = entries.find(x => x.no === no && x.wait && x.end); // the phrase already ended while the draft was on its way
+  if (e) {
+    if (normHe(srcText) === normHe(e.he)) { e.ru = ru; e.ms = Math.max(0, performance.now() - e.end); streamStat.ms.push(e.ms); delete e.wait; delete e.end; delete e.draft; streamStat.draftHits++; persist(); draw(); showStreamStat(); }
+    else if (!e.draft) { e.draft = ru; draw(); }
+    return;
+  }
+  if (no === phraseNo && partial) { draft.no = no; draft.src = srcText; draft.ru = ru; showPartial(); }
+}
+function draftModel() {
+  const ok = m => m && okm[m] && free(m) && !((nextAt[m] || 0) > Date.now());
+  return models.find(m => m !== tmodel && /flash/.test(m) && !/pro/.test(m) && ok(m)) || (ok(tmodel) ? tmodel : null);
+}
+function maybeDraft() {
+  const gap = (+$('#draft').value || 0) * 1000;
+  if (!gap || !streamOn || !key || !models.length || draft.busy || trBusy) return;
+  const src = partial.trim(); if (src.split(/\s+/).length < 3) return;
+  if (draft.no === phraseNo && draft.src === src) return;
+  const now = Date.now();
+  if (now < draft.pauseUntil) return;
+  if (now - draft.at < gap) { clearTimeout(draftTimer); draftTimer = setTimeout(maybeDraft, gap - (now - draft.at) + 20); return; }
+  const m = draftModel(); if (!m) return;
+  draft.busy = true; draft.at = now; nextAt[m] = now + 900;
+  const no = phraseNo;
+  const prev = entries.filter(e => !e.sum && e.he && e.ru && !e.wait).slice(-6);
+  const text = (prev.length ? 'Что говорили перед этим (для понимания, заново не переводи):\n' + prev.map(e => e.he + '\n→ ' + e.ru).join('\n') + '\n\n' : '') +
+    'Человек ещё говорит, это начало его фразы. Переведи только то, что уже сказано, не додумывай продолжение:\n1. ' + src;
+  const ac = new AbortController(), to = setTimeout(() => ac.abort(), 6000);
+  callGemini(m, [{ text }], TR, ac.signal)
+    .then(t => { streamStat.drafts++; onDraft(no, src, parseRu(t, 1)[0]); })
+    .catch(e => {
+      if (e.status === 429) { if (e.daily) { markOut(m); fillModels(); } else busyUntil[m] = Date.now() + Math.max(5, e.retry || 20) * 1000; draft.pauseUntil = Date.now() + 30000; }
+      else if (e.status >= 500 || e.name === 'AbortError') busyUntil[m] = Date.now() + 60000;
+      logErr('Черновик', m, (e.status ? 'HTTP ' + e.status + ': ' : '') + (e.name === 'AbortError' ? 'не ответила за 6 с' : String(e.message || e)));
+    })
+    .finally(() => { clearTimeout(to); draft.busy = false; showStreamStat(); if (streamOn) maybeDraft(); });
+}
+function showPartial() {
+  if (!partEl) { partEl = document.createElement('div'); partEl.className = 'e part'; const r = document.createElement('div'); r.className = 'ru'; const h = document.createElement('div'); h.className = 'he'; h.dir = 'auto'; partEl.append(r, h); }
+  const ru = partial && draft.no === phraseNo && draft.ru ? draft.ru + ' …' : '';
+  partEl.dataset.he = partial; partEl.dataset.ru = ru;
+  partEl.firstChild.textContent = ru; partEl.lastChild.textContent = partial;
+  const atBottom = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 80;
+  if (partial && !partEl.isConnected) logEl.append(partEl); else if (!partial && partEl.isConnected) partEl.remove();
+  if (atBottom) logEl.scrollTop = logEl.scrollHeight;
+}
+function showStreamStat() {
+  const u = $('#cnt'); if (!u) return;
+  const ms = streamStat.ms, avg = ms.length ? ms.reduce((a, b) => a + b, 0) / ms.length / 1000 : null;
+  u.textContent = 'Иврит распознаёт телефон' + (streamStat.rtf ? ' (тратит ' + Math.round(streamStat.rtf * 100) + '% времени речи' + (streamStat.rtf > 0.9 ? ', НЕ успевает' : '') + ')' : '') +
+    '. Перевод: ' + (key ? (used.tr || tmodel || '—') : 'нет ключа') + '. Фраз: ' + streamStat.phrases +
+    (avg !== null ? '; русский после конца фразы: в среднем ' + avg.toFixed(1) + ' с, последняя ' + (ms[ms.length - 1] / 1000).toFixed(1) + ' с' : '') +
+    (streamStat.drafts ? '; черновиков ' + streamStat.drafts + (streamStat.draftHits ? ', совпали с концом фразы ' + streamStat.draftHits : '') : '') +
+    (stat.lastErr ? '. Последняя ошибка: ' + stat.lastErr : '') + '.';
+}
+$('#draft').value = ls.get('st-draft') || '3'; $('#draft').onchange = () => ls.set('st-draft', $('#draft').value);
+$('#pause').value = ls.get('st-pause') || '0.6';
+$('#pause').onchange = () => {
+  ls.set('st-pause', $('#pause').value);
+  if (streamOn) { say('Новая пауза включится со следующего нажатия «Слушать».'); return; }
+  try { asr && asr.terminate(); } catch (_) {} asr = null; asrReady = asrLive = false; asrInit = null; // reloads from the phone's copy next time
+};
+$('#asrget').onclick = () => { asrWarm(false).then(() => { if (!streamOn) say('Распознавание иврита скачано и готово. Дальше оно работает с копии в телефоне.'); }, () => {}); };
+const streamT = { onAsr, onFinal, onDraft, maybeDraft, showPartial, streamStat, draft, normHe, get partial() { return partial; }, get phraseNo() { return phraseNo; }, streamStart, streamStop, get asrReady() { return asrReady; } };
+
 /* ---------- buttons ---------- */
 $('#sum').onclick = async () => {
   const lines = entries.filter(e => !e.sum && !e.wait && e.ru).map(e => e.ru);
@@ -723,12 +932,13 @@ $('#clr').onclick = () => {
   entries = []; persist(); draw(); say('Чисто.');
 };
 if (key) say('Готово. Нажми «Слушать».');
+showModeSet(); if (mode() === 'stream' && ls.get('st-asr-ok') === '1') asrWarm(true);
 showErrLog();
-$('#errcopy').onclick = () => { const t = 'Журнал ошибок переводчика (версия 14 дек, 16:30)\n' + (errLines() || 'Ошибок нет.');
+$('#errcopy').onclick = () => { const t = 'Журнал ошибок переводчика (версия ' + VER + ')\n' + (errLines() || 'Ошибок нет.');
   if (navigator.clipboard) navigator.clipboard.writeText(t).then(() => say('Журнал скопирован, вставь его в чат.'), () => say('Не скопировалось.', true)); else say('Копирование тут не работает.', true); };
 $('#errclear').onclick = () => { errLog = []; ls.set('gm-errlog', '[]'); showErrLog(); say('Журнал ошибок очищен.'); };
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
-window.__t = { stat, errLog: () => errLog, errLines, parseSegs, langOf, used, nextAt, asrLoop, trLoop, ask, parseHe, parseRu, ASR, TR, asrPrompt, trPrompt, translateWaiting, liveSetup, liveFrame, get ws() { return ws; }, setMode(v) { $('#mode').value = v; }, start, stopUi, rankModels, encodeWav, joinWavs, downsample, parseOut, onFrame, cut, queue, pump, get entries() { return entries; }, get model() { return model; }, set model(v) { model = v; }, loadVad, vadReset, vadFrame, get vadChain() { return vadChain; }, VAD_P, VAD_MIN, busyUntil, usable, get tmodel() { return tmodel; }, set tmodel(v) { tmodel = v; }, get okm() { return okm; }, probeModels, fillModels, set key(v) { key = v; }, set models(v) { models = v; }, usage: () => usage, get bad() { return bad; }, setRunning(v) { running = v; }, setRate(v) { rate = v; } };
+window.__t = { streamT, stat, errLog: () => errLog, errLines, parseSegs, langOf, used, nextAt, asrLoop, trLoop, ask, parseHe, parseRu, ASR, TR, asrPrompt, trPrompt, translateWaiting, liveSetup, liveFrame, get ws() { return ws; }, setMode(v) { $('#mode').value = v; }, start, stopUi, rankModels, encodeWav, joinWavs, downsample, parseOut, onFrame, cut, queue, pump, get entries() { return entries; }, get model() { return model; }, set model(v) { model = v; }, loadVad, vadReset, vadFrame, get vadChain() { return vadChain; }, VAD_P, VAD_MIN, busyUntil, usable, get tmodel() { return tmodel; }, set tmodel(v) { tmodel = v; }, get okm() { return okm; }, probeModels, fillModels, set key(v) { key = v; }, set models(v) { models = v; }, usage: () => usage, get bad() { return bad; }, setRunning(v) { running = v; }, setRate(v) { rate = v; } };
 }
 </script>
 </body>
