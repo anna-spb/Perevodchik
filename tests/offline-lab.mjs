@@ -78,7 +78,7 @@ async function openPage(store, workerBehaviour) {
       }
     }, 2);
   });
-  assert.match(p.doc.getElementById('env').textContent, /iOS 27\.2/);
+  assert.match(p.doc.getElementById('env').textContent, /iOS 27 \(по версии Safari\)/);
   assert.match(p.doc.getElementById('env').textContent, /WebGPU: есть \(apple common-3\), буфер до 1024 МБ, f16/);
   const btn = [...p.doc.querySelectorAll('button.cand')].find(b => /M2M100/.test(b.textContent));
   btn.click();

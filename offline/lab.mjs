@@ -4,13 +4,18 @@
 import { createJournal, fmtMB } from './journal.mjs';
 import { PHRASES, checkMeaning } from './phrases.mjs';
 
-export const VERSION = '19 дек, 17:40';
+export const VERSION = '19 дек, 18:15';
 const J = createJournal(localStorage);
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 export const CANDIDATES = [
-  { id: 'hymt-gpu', kind: 'gguf', gpu: true, title: 'Hy-MT3 из твоего файла, на видеочипе (WebGPU)', note: 'Ничего не скачивает: файл GGUF берётся из «Файлов». Веса уходят в видеопамять, а не в память WASM.' },
+  { id: 'hymt-gpu', kind: 'gguf', gpu: true, title: 'Hy-MT3 из твоего файла, на видеочипе (WebGPU)', note: 'Ничего не скачивает: файл GGUF берётся из «Файлов». Веса уходят в видеопамять, а не в память WASM.',
+    params: { n_ctx: 512, n_batch: 128, n_gpu_layers: 999 } },
+  { id: 'hymt-gpu-lite', kind: 'gguf', gpu: true, title: 'Hy-MT3 на видеочипе, облегчённо', note: 'Меньше рабочей памяти: короткий контекст, маленькие пачки, без прогрева, таблица слов на процессоре.',
+    params: { n_ctx: 256, n_batch: 32, n_ubatch: 32, n_gpu_layers: 999, token_embd_on_gpu: false, warmup: false } },
+  { id: 'hymt-gpu-half', kind: 'gguf', gpu: true, title: 'Hy-MT3: половина на видеочипе, половина на процессоре', note: 'Делит веса пополам между видеопамятью и памятью WASM — проверяем, кто из двух упирается.',
+    params: { n_ctx: 256, n_batch: 32, n_ubatch: 32, n_gpu_layers: 12, token_embd_on_gpu: false, warmup: false } },
   { id: 'm2m', kind: 'tf', title: 'M2M100 418M — прямо иврит→русский', note: 'Скачает один раз ≈630 МБ. Самая лёгкая из прямых моделей, качество скромное.',
     cfg: { task: 'translation', model: 'Xenova/m2m100_418M', dtype: 'q8', device: 'wasm', src: 'he', tgt: 'ru' } },
   { id: 'nllb', kind: 'tf', title: 'NLLB-200 600M — прямо иврит→русский', note: 'Скачает один раз ≈900 МБ. Модель Meta для перевода, без английского посредника.',
@@ -18,8 +23,9 @@ export const CANDIDATES = [
   { id: 'gemma', kind: 'tf', title: 'Gemma 3 1B на видеочипе (WebGPU)', note: 'Скачает один раз ≈770 МБ. Маленькая языковая модель, иврит у неё слабый — проверяем для сравнения.',
     cfg: { task: 'text-generation', model: 'onnx-community/gemma-3-1b-it-ONNX', dtype: 'q4f16', device: 'webgpu',
       prompt: 'Translate the following Hebrew text into Russian. Output only the Russian translation, nothing else.' } },
-  { id: 'hymt-cpu', kind: 'gguf', gpu: false, title: 'Hy-MT3 из файла на процессоре — как было у Астры', note: 'Повтор старого падения: весь файл в памяти WASM. Нужен, чтобы журнал показал, где именно рвётся.' },
-  { id: 'probe', kind: 'probe', title: 'Замер: сколько памяти Safari даёт WASM', note: 'Наращивает память по 64 МБ и пишет каждый шаг. Если вкладка сбросится — увидим предел.' },
+  { id: 'hymt-cpu', kind: 'gguf', gpu: false, title: 'Hy-MT3 из файла на процессоре — как было у Астры', note: 'Повтор старого падения: весь файл в памяти WASM. Нужен, чтобы журнал показал, где именно рвётся.',
+    params: { n_ctx: 512, n_batch: 128, n_gpu_layers: 0 } },
+  { id: 'probe', kind: 'probe', title: 'Замер: сколько памяти Safari даёт WASM (с настоящим заполнением)', note: 'Наращивает память по 64 МБ и заполняет её несжимаемым шумом, каждый шаг в журнале. Если вкладка сбросится — последний шаг и есть предел.' },
 ];
 
 let busy = false, worker = null, wll = null, heartbeat = null;
@@ -29,8 +35,10 @@ const SIMD_RELAXED = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0
 export async function snapshotEnv(nav = navigator) {
   const e = {};
   const ua = nav.userAgent || '';
-  const m = ua.match(/OS (\d+)_(\d+)/); if (m) e.ios = m[1] + '.' + m[2];
+  const m = ua.match(/OS (\d+)_(\d+)/); if (m) e.uaOs = m[1] + '.' + m[2];
   const v = ua.match(/Version\/([\d.]+)/); if (v) e.safari = v[1];
+  // С Safari 26 в строке браузера версия iOS заморожена (18.x), настоящую показывает версия Safari.
+  e.ios = e.safari && parseInt(e.safari, 10) >= 26 ? String(parseInt(e.safari, 10)) + ' (по версии Safari)' : e.uaOs;
   e.cores = nav.hardwareConcurrency; e.deviceMemoryGB = nav.deviceMemory;
   e.isolated = typeof crossOriginIsolated !== 'undefined' ? crossOriginIsolated : undefined;
   e.sab = typeof SharedArrayBuffer !== 'undefined';
@@ -162,16 +170,17 @@ async function runGguf(c, file) {
   let nativeLines = 0;
   const pass = (kind) => (...a) => {
     const t = a.map(x => typeof x === 'string' ? x : (x && x.message) || JSON.stringify(x)).join(' ').trim();
-    if (!t || nativeLines > 400) return;
+    if (!t || nativeLines > 500 || /^Loading "|Multithread enabled/.test(t) && nativeLines > 50) return;
     nativeLines++;
     if (kind === 'error') J.error('движок', t); else J.note('движок', t);
     if (/buffer size|CPU|WebGPU|webgpu|offload|KV|compute|error|fail|memory/i.test(t)) setStatus(t.slice(0, 160));
   };
-  wll = new Wllama({ default: base + 'wllama.wasm' }, { logger: { debug: () => {}, log: pass('log'), warn: pass('warn'), error: pass('error') } });
+  // Сообщения движка уровня INFO (размеры буферов, слои на видеочипе) приходят как debug — пишем и их.
+  wll = new Wllama({ default: base + 'wllama.wasm' }, { logger: { debug: pass('log'), log: pass('log'), warn: pass('warn'), error: pass('error') } });
   wll.setCompat({ wasm: base + 'compat/wllama.wasm' });
-  step('Гружу модель в движок', (c.gpu ? 'на видеочип' : 'на процессор') + ', ' + fmtMB(file.size));
+  step('Гружу модель в движок', (c.gpu ? 'на видеочип' : 'на процессор') + ', ' + fmtMB(file.size) + ', ' + JSON.stringify(c.params));
   const t0 = performance.now();
-  await wll.loadModel([file], { n_ctx: 512, n_batch: 128, n_gpu_layers: c.gpu ? 999 : 0 });
+  await wll.loadModel([file], Object.assign({ log_level: 2 }, c.params));
   const loadMs = performance.now() - t0;
   step('Модель загружена', (loadMs / 1000).toFixed(1) + ' с');
   const times = []; let bad = 0;
@@ -186,9 +195,16 @@ async function runGguf(c, file) {
   summary(times, bad, loadMs);
 }
 
+export function fillNoise(u32, seed) { // xorshift32: быстро и не сжимается
+  let x = seed >>> 0 || 1;
+  for (let i = 0; i < u32.length; i++) { x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0; u32[i] = x; }
+  return x;
+}
+
 async function runProbe() {
   const STEP = 1024; // страниц по 64 КБ = 64 МБ
-  step('Создаю память WASM', 'максимум 4 ГБ');
+  let seed = 2463534242;
+  step('Создаю память WASM', 'максимум 4 ГБ, каждый кусок заполняется случайными байтами');
   let mem;
   try { mem = new WebAssembly.Memory({ initial: 16, maximum: 65536 }); }
   catch (e) { note('С максимумом 4 ГБ не создалась', e.message); mem = new WebAssembly.Memory({ initial: 16, maximum: 32768 }); note('Создал с максимумом 2 ГБ'); }
@@ -196,11 +212,13 @@ async function runProbe() {
     const before = mem.buffer.byteLength;
     step('Наращиваю память WASM', fmtMB(before) + ' → ' + fmtMB(before + STEP * 65536));
     try { mem.grow(STEP); } catch (e) { note('Рост отказан браузером', fmtMB(before) + ': ' + e.message); setStatus('Предел роста: ' + fmtMB(before) + ' (браузер отказал, вкладка жива)'); J.finish({ wasmMaxMB: Math.round(before / 1048576), how: 'отказ' }); return; }
-    // Трогаем каждую страницу, чтобы память реально занялась, а не только зарезервировалась.
-    new Uint8Array(mem.buffer, before).fill(1);
+    // Заполняем новые 64 МБ случайными байтами: одинаковые байты iOS сжимает почти до нуля,
+    // и вкладка «держит» гигабайты, которых на деле не занимает. Шум не сжимается — это настоящий расход.
+    step('Заполняю шумом', fmtMB(before) + ' → ' + fmtMB(mem.buffer.byteLength));
+    fillNoise(new Uint32Array(mem.buffer, before), seed); seed = (seed * 1664525 + 1013904223) >>> 0;
     setStatus('Память WASM: ' + fmtMB(mem.buffer.byteLength));
     await new Promise(r => setTimeout(r, 120));
-    if (mem.buffer.byteLength >= 4294901760) { J.finish({ wasmMaxMB: 4096, how: 'дошли до 4 ГБ' }); setStatus('Дошли до 4 ГБ, вкладка жива'); return; }
+    if (mem.buffer.byteLength + STEP * 65536 > 4294967296) { J.finish({ wasmMaxMB: 4096, how: 'дошли до 4 ГБ' }); setStatus('Дошли до 4 ГБ, вкладка жива'); return; }
   }
 }
 
