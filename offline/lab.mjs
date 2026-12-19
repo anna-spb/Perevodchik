@@ -1,17 +1,19 @@
 // Проверка офлайн-перевода иврит → русский прямо в Safari на айфоне.
 // Главное здесь — журнал: каждый шаг пишется в localStorage ДО начала,
 // поэтому, если iOS сбросит вкладку, после перезагрузки видно, на каком шаге это случилось.
-import { createJournal, fmtMB, summarize, isNoise, crashStreak } from './journal.mjs';
+import { createJournal, fmtMB, summarize, isNoise, crashStreak, sincePrevRun } from './journal.mjs';
 import { PHRASES, checkMeaning } from './phrases.mjs';
 import { hyPrompt, maxTokensFor, cleanOut } from './prompts.mjs';
 import { inventory, describe, cleanup, probeAccounting } from './storage.mjs';
 
-export const VERSION = '19 дек, 23:15';
+export const VERSION = '19 дек, 23:30';
 const J = createJournal(localStorage);
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 export const CANDIDATES = [
+  { id: 'ab-e2', variant: 'E2', kind: 'gguf', gpu: false, read: { sync: true, progress: true }, pulseMs: 250, title: 'E2: Hy-MT3, как E + точный замер загрузки', note: 'Нужно выбрать файл в рамке. Ровно E, только журнал подробнее: пульс 4 раза в секунду и сколько файла прочитано, чтобы увидеть, где именно обрывается.',
+    params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 1 } },
   { id: 'ab-e', variant: 'E', kind: 'gguf', gpu: false, read: { sync: true }, title: 'E: Hy-MT3, синхронное чтение файла', note: 'Нужно выбрать файл в рамке. Один поток, всё как в «Запасном», но файл читается синхронно прямо в воркере движка, без асинхронного переключения (Asyncify).',
     params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 1 } },
   { id: 'ab-a', variant: 'A', kind: 'gguf', gpu: false, title: 'A: Hy-MT3 как сейчас (контроль)', note: 'Нужно выбрать файл в рамке. Один поток, обычное чтение файла движком. С ним сравниваем B, C и D.',
@@ -110,10 +112,10 @@ async function run(c) {
   }
   if (c.needIso && !globalThis.crossOriginIsolated) note('Потоков нет', 'страница без изоляции — движок пойдёт в один поток; для потоков открой offline/fast.html');
   const env = await snapshotEnv();
-  const attempt = crashStreak(J.entries()) + 1;
-  J.startRun(c.title, Object.assign({ version: VERSION, attempt }, env, file ? { file: file.name, fileMB: Math.round(file.size / 1048576) } : {}));
+  const attempt = crashStreak(J.entries()) + 1, sincePrevSec = sincePrevRun(J.entries());
+  J.startRun(c.title, Object.assign({ version: VERSION, attempt, sincePrevSec, pulseMs: c.pulseMs || 2000 }, env, file ? { file: file.name, fileMB: Math.round(file.size / 1048576) } : {}));
   quiet = !!c.quiet;
-  heartbeat = setInterval(() => J.alive(document.visibilityState === 'visible'), 2000);
+  heartbeat = setInterval(() => J.alive(document.visibilityState === 'visible'), c.pulseMs || 2000);
   $('stay').hidden = false;
   try { const p = await navigator.storage.persist(); note('Хранилище закреплено', String(p)); } catch {}
   try {
@@ -204,7 +206,7 @@ async function runGguf(c, file) {
   // c.lab: копия движка с замером памяти WASM в журнале ('[heap] ...') и ограничением общей памяти потоков.
   globalThis.LAB_MAX_MB = c.maxMB || 4096;
   globalThis.LAB_READ = c.read || null;
-  if (c.read) note('Чтение файла', 'вариант ' + c.variant + ': ' + (c.read.sync ? 'синхронное чтение в воркере (FileReaderSync), без Asyncify' : 'воркер сам читает файл кусками по ' + c.read.chunkMB + ' МБ в один буфер, пауза между кусками'));
+  if (c.read) note('Чтение файла', 'вариант ' + c.variant + ': ' + (c.read.sync ? 'синхронное чтение в воркере (FileReaderSync), без Asyncify' + (c.read.progress ? ', с замером' : '') : 'воркер сам читает файл кусками по ' + c.read.chunkMB + ' МБ в один буфер, пауза между кусками'));
   if (c.warm) await warmUp(c.warm);
   const { Wllama } = await import(c.lab ? '../vendor/wllama-4.1.0/index-lab.js' : c.read ? '../vendor/wllama-4.1.0/index-read.js' : '../vendor/wllama-4.1.0/index.js');
   const base = new URL('../vendor/wllama-4.1.0/', import.meta.url).href;
@@ -237,6 +239,7 @@ async function runGguf(c, file) {
     await wll.loadModel([blob], Object.assign({ log_level: 2 }, c.params));
   } else await wll.loadModel([file], Object.assign({ log_level: 2 }, c.params));
   const loadMs = performance.now() - t0;
+  if (c.pulseMs) note('loadModel вернулся', 'через ' + (loadMs / 1000).toFixed(2) + ' с после начала загрузки');
   step('Модель загружена', (loadMs / 1000).toFixed(1) + ' с');
   if (c.settle) { step('Пауза после загрузки', (c.settle / 1000) + ' с'); await new Promise(r => setTimeout(r, c.settle)); }
   const times = []; let bad = 0;

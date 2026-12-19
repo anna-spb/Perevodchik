@@ -54,7 +54,7 @@ export function createJournal(storage, now = () => Date.now()) {
     acknowledge() {
       const run = read(KEY_RUN, null);
       if (run && !run.finished) {
-        const alive = Math.round((run.alive - run.stageAt) / 1000);
+        const alive = run.env && run.env.pulseMs < 1000 ? ((run.alive - run.stageAt) / 1000).toFixed(2) : Math.round((run.alive - run.stageAt) / 1000);
         const where = run.visible === false ? 'страница была скрыта (ушла в другое приложение) с ' + new Date(run.hiddenAt || run.alive).toTimeString().slice(0, 8) : 'страница была на экране';
         add('crash', 'Прошлый запуск оборвался на шаге: ' + run.stage, (run.stageInfo ? run.stageInfo + '; ' : '') + 'после шага вкладка прожила ещё ≈' + alive + ' с; ' + where);
         run.finished = true; run.result = 'оборвался'; write(KEY_RUN, run);
@@ -88,13 +88,13 @@ export function summarize(entries, onlyLast = false) {
     else if (/^Фраза \d+$/.test(e.s)) cur.phrases.push(e.s.replace('Фраза ', '') + ') ' + e.i);
     else if (/^Скорость фразы/.test(e.s)) cur.speed.push(e.i);
     else if (e.s === 'движок' && /\[heap\] (\d+)/.test(e.i || '')) cur.heap = Math.max(cur.heap, +RegExp.$1);
-    else if (e.k === 'error' || /Multithread enabled|Изоляция|Потоков нет|^Учёт места|^Вывод|\[read\]|^Прогрев|^Чтение файла/.test((e.s || '') + ' ' + (e.i || ''))) cur.notes.push(e.s + (e.i ? ': ' + e.i : ''));
+    else if (e.k === 'error' || /Multithread enabled|Изоляция|Потоков нет|^Учёт места|^Вывод|\[read\]|^Прогрев|^Чтение файла|^loadModel/.test((e.s || '') + ' ' + (e.i || ''))) { const line = e.s + (e.i ? ': ' + e.i : ''); const last = cur.notes[cur.notes.length - 1]; if (/\[read\] прочитано/.test(line) && last && /\[read\] прочитано/.test(last)) cur.notes[cur.notes.length - 1] = line; else cur.notes.push(line); }
   }
   const pad = n => String(n).padStart(2, '0');
   const ts = t => { const d = new Date(t); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
   const pick = onlyLast ? runs.slice(-1) : runs;
   return pick.map(r => [
-    '■ ' + r.name + ' (' + ts(r.t) + ', версия ' + (r.env.version || '?') + ', потоки: ' + (r.env.isolated ? 'есть' : 'нет') + (r.env.attempt ? ', попытка подряд ' + r.env.attempt : '') + ')',
+    '■ ' + r.name + ' (' + ts(r.t) + ', версия ' + (r.env.version || '?') + ', потоки: ' + (r.env.isolated ? 'есть' : 'нет') + (r.env.attempt ? ', попытка подряд ' + r.env.attempt : '') + (r.env.sincePrevSec != null ? ', с конца прошлого запуска ' + r.env.sincePrevSec + ' с' : '') + ')',
     r.load ? 'загрузка: ' + r.load : '',
     r.crash ? '‼ оборвался: ' + r.crash : (r.end ? 'итог: ' + r.end : 'не закончен'),
     r.heap ? 'память WASM до ' + r.heap + ' МБ' : '',
@@ -122,4 +122,14 @@ export function crashStreak(entries, now = Date.now()) {
     if (r.crash && !r.end) n++; else break;
   }
   return n;
+}
+
+// Секунд с последней записи прошлого запуска (его конец или последний шаг перед обрывом) до сейчас.
+export function sincePrevRun(entries, now = Date.now()) {
+  let last = -1;
+  for (let i = entries.length - 1; i >= 0; i--) if (entries[i].k === 'run' && /^Запуск: /.test(entries[i].s)) { last = i; break; }
+  if (last < 0) return null;
+  let t = entries[last].t;
+  for (let i = last + 1; i < entries.length; i++) if (entries[i].k !== 'crash') t = Math.max(t, entries[i].t);
+  return Math.round((now - t) / 1000);
 }
