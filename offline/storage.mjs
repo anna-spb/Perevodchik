@@ -24,7 +24,8 @@ export async function inventory(env) {
     }
   } catch (e) { inv.errors.push('Cache Storage: ' + e.message); }
   try { const root = await storage.getDirectory(); const out = []; await walk(root, '', out); inv.opfs = out; } catch (e) { inv.errors.push('OPFS: ' + e.message); }
-  try { if (idb && idb.databases) inv.idb = (await idb.databases()).map(d => d.name); } catch (e) { inv.errors.push('IndexedDB: ' + e.message); }
+  inv.idbChecked = false;
+  try { if (idb && idb.databases) { inv.idb = (await idb.databases()).map(d => d.name); inv.idbChecked = true; } } catch (e) { inv.errors.push('IndexedDB: ' + e.message); }
   return inv;
 }
 
@@ -33,8 +34,15 @@ export function describe(inv, hyKey) {
   if (inv.total != null) lines.push('Всего у сайта: ' + inv.total + ' МБ (Safari обновляет эту цифру с опозданием)');
   for (const c of inv.caches) lines.push('· кэш ' + c.name + ': ' + c.mb + ' МБ, файлов ' + c.files + (c.noLen ? ' (у ' + c.noLen + ' размер неизвестен)' : '') + (c.app ? ' — нужен приложению' : ' — лишний'));
   for (const f of inv.opfs) lines.push('· файл ' + f.path + ': ' + MB(f.size) + ' МБ' + (hyKey && f.path.includes(hyKey) ? ' — сохранённая Hy-MT3' : ''));
+  if (!inv.opfs.length) lines.push('· файлы движка (OPFS): проверила все папки — файлов нет');
   for (const n of inv.idb) lines.push('· база IndexedDB ' + n + ' — приложению не нужна');
+  if (inv.idbChecked && !inv.idb.length) lines.push('· базы IndexedDB: проверила — баз нет');
   lines.push('· localStorage: ключей ' + inv.ls.keys + ', ' + inv.ls.kb + ' КБ (ключ Gemini, настройки, журнал — не трогаем)');
+  if (inv.total != null) {
+    const seen = inv.caches.reduce((a, c) => a + c.mb, 0) + MB(inv.opfs.reduce((a, f) => a + f.size, 0)) + Math.round(inv.ls.kb / 1024);
+    const hidden = inv.total - seen;
+    if (hidden > 50) lines.push('‼ Safari считает за сайтом ещё ' + hidden + ' МБ, которых страница не видит ни в одном хранилище');
+  }
   for (const e of inv.errors) lines.push('✖ ' + e);
   return lines.join('\n');
 }
@@ -58,4 +66,23 @@ export async function cleanup(env, { hyKey, keepHy }) {
   }
   const after = await inventory(env);
   return { log, before: inv, after };
+}
+
+// Проверка учёта места: пишет 100 МБ случайных байт в OPFS, удаляет и смотрит, что Safari пишет в estimate().
+export async function probeAccounting(env, note, wait = (ms) => new Promise(r => setTimeout(r, ms))) {
+  const est = async () => MB((await env.storage.estimate()).usage);
+  const root = await env.storage.getDirectory();
+  const r = { before: await est() };
+  note('до записи: ' + r.before + ' МБ');
+  const fh = await root.getFileHandle('olab-probe.bin', { create: true });
+  const w = await fh.createWritable();
+  const chunk = new Uint8Array(4 << 20); let x = 2463534242;
+  for (let i = 0; i < 25; i++) { for (let j = 0; j < chunk.length; j++) { x ^= x << 13; x ^= x >>> 17; x ^= x << 5; chunk[j] = x & 255; } await w.write(chunk); }
+  await w.close();
+  r.written = await est(); note('записала 100 МБ: ' + r.written + ' МБ');
+  await root.removeEntry('olab-probe.bin');
+  r.deleted = await est(); note('сразу после удаления: ' + r.deleted + ' МБ');
+  await wait(15000);
+  r.later = await est(); note('через 15 с после удаления: ' + r.later + ' МБ');
+  return r;
 }

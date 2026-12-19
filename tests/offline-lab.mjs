@@ -227,5 +227,19 @@ async function openPage(store, workerBehaviour) {
   assert.equal(Object.keys(cacheDir.files).length, 0, 'Hy-MT3 удаляется только второй кнопкой');
 }
 
+
+{ // учёт места: проба пишет, удаляет, читает estimate; describe показывает невидимое
+  const st = await import('../offline/storage.mjs');
+  let usage = 1411 * 1048576; const files = new Map();
+  const root = { async getFileHandle(n) { return { async createWritable() { let sz = 0; return { async write(c) { sz += c.length; }, async close() { files.set(n, sz); usage += sz; } }; } }; },
+    async removeEntry(n) { usage -= files.get(n); files.delete(n); }, async *entries() {} };
+  const env = { storage: { estimate: async () => ({ usage }), getDirectory: async () => root } };
+  const notes = []; const r = await st.probeAccounting(env, t => notes.push(t), async () => {});
+  assert.equal(r.written - r.before, 100); assert.equal(r.later, r.before); assert.equal(notes.length, 4);
+  const inv = { total: 1411, caches: [{ name: 'perevodchik-v4', mb: 0, files: 11, noLen: 0, app: true }], opfs: [], idb: [], idbChecked: true, ls: { keys: 19, kb: 173 }, errors: [] };
+  const d = st.describe(inv, null);
+  assert.match(d, /файлов нет/); assert.match(d, /баз нет/); assert.match(d, /ещё 1411 МБ, которых страница не видит/);
+}
+
 console.log('offline-lab: все проверки прошли');
 process.exit(0);

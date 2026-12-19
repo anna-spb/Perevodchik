@@ -88,7 +88,7 @@ export function summarize(entries, onlyLast = false) {
     else if (/^Фраза \d+$/.test(e.s)) cur.phrases.push(e.s.replace('Фраза ', '') + ') ' + e.i);
     else if (/^Скорость фразы/.test(e.s)) cur.speed.push(e.i);
     else if (e.s === 'движок' && /\[heap\] (\d+)/.test(e.i || '')) cur.heap = Math.max(cur.heap, +RegExp.$1);
-    else if (e.k === 'error' || /Multithread enabled|Изоляция|Потоков нет/.test((e.s || '') + ' ' + (e.i || ''))) cur.notes.push(e.s + (e.i ? ': ' + e.i : ''));
+    else if (e.k === 'error' || /Multithread enabled|Изоляция|Потоков нет|^Учёт места|^Вывод|^Очистка|^После очистки|^Память сайта/.test((e.s || '') + ' ' + (e.i || ''))) cur.notes.push(e.s + (e.i ? ': ' + e.i : ''));
   }
   const pad = n => String(n).padStart(2, '0');
   const ts = t => { const d = new Date(t); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
@@ -98,7 +98,7 @@ export function summarize(entries, onlyLast = false) {
     r.load ? 'загрузка: ' + r.load : '',
     r.crash ? '‼ оборвался: ' + r.crash : (r.end ? 'итог: ' + r.end : 'не закончен'),
     r.heap ? 'память WASM до ' + r.heap + ' МБ' : '',
-    ...r.notes.slice(0, 6).map(n => '· ' + n.slice(0, 200)),
+    ...r.notes.slice(0, 12).map(n => '· ' + n.slice(0, 300)),
     ...r.phrases,
     r.speed.length ? 'скорость: ' + r.speed.join(' / ') : '',
   ].filter(Boolean).join('\n')).join('\n\n');

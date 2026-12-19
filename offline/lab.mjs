@@ -4,9 +4,9 @@
 import { createJournal, fmtMB, summarize, isNoise } from './journal.mjs';
 import { PHRASES, checkMeaning } from './phrases.mjs';
 import { hyPrompt, maxTokensFor, cleanOut } from './prompts.mjs';
-import { inventory, describe, cleanup } from './storage.mjs';
+import { inventory, describe, cleanup, probeAccounting } from './storage.mjs';
 
-export const VERSION = '19 дек, 22:30';
+export const VERSION = '19 дек, 22:45';
 const J = createJournal(localStorage);
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -278,6 +278,23 @@ async function cleanStorage(keepHy) {
   } catch (e) { fail('Очистка', e.message || String(e)); } finally { busy = false; setButtons(false); renderJournal(); }
 }
 
+async function probeStorage() {
+  if (busy) return; busy = true; setButtons(true);
+  try {
+    J.startRun('Проверка учёта места', Object.assign({ version: VERSION }, await snapshotEnv()));
+    step('Пишу 100 МБ в файлы сайта, удаляю и смотрю, что считает Safari');
+    const r = await probeAccounting(storageEnv(), (t) => { J.note('Учёт места', t); setStatus('Учёт места: ' + t); });
+    const grew = r.written - r.before, freed = r.written - r.later;
+    const verdict = grew < 50 ? 'Safari не посчитал запись — цифре «занято» верить нельзя'
+      : freed >= 80 ? 'Safari честно освобождает место: висящие ' + r.before + ' МБ — не удалённые файлы, а что-то, чего страница не видит'
+      : 'Safari НЕ вернул место после удаления: цифра «занято» отстаёт или копит удалённое';
+    J.note('Вывод', verdict);
+    J.finish({ probe: r });
+    setStatus('Готово. ' + verdict + '. Нажми «Скопировать сводку».');
+    await showStorage();
+  } catch (e) { fail('Учёт места', e.message || String(e)); } finally { busy = false; setButtons(false); renderJournal(); }
+}
+
 async function showSiteModel() {
   try {
     const { CacheManager } = await import('../vendor/wllama-4.1.0/index.js');
@@ -376,6 +393,7 @@ export async function init() {
   $('save').onclick = saveToSite;
   $('clean').onclick = () => cleanStorage(true);
   $('cleanAll').onclick = () => cleanStorage(false);
+  if ($('probeStore')) $('probeStore').onclick = () => probeStorage();
   showSiteModel(); showStorage().catch(() => {});
   $('share').onclick = () => shareJournal(false);
   $('shareLast').onclick = () => shareJournal(true);
