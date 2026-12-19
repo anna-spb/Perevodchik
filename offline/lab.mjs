@@ -5,7 +5,7 @@ import { createJournal, fmtMB } from './journal.mjs';
 import { PHRASES, checkMeaning } from './phrases.mjs';
 import { hyPrompt, maxTokensFor, cleanOut } from './prompts.mjs';
 
-export const VERSION = '19 дек, 20:05';
+export const VERSION = '19 дек, 20:40';
 const J = createJournal(localStorage);
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -22,6 +22,12 @@ export const CANDIDATES = [
     params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 2 } },
   { id: 'qwen06', kind: 'gguf', url: 'https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q8_0.gguf', sizeNote: '639 МБ', gpu: false, fast: true, stream: true, prompt: 'qwen', needIso: true,
     title: 'Для сравнения: лёгкая Qwen3 0.6B (2 потока)', note: 'Скачает один раз 639 МБ. Втрое меньше Hy-MT3, значит быстрее, но это не переводчик, а общая модель — иврит у неё, скорее всего, хуже. Проверяем честно.',
+    params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 2 } },
+  { id: 'hymt-1t', kind: 'gguf', gpu: false, fast: true, stream: true, prompt: 'official', lab: true, title: 'Hy-MT3 надёжно: 1 поток, перевод по словам', note: 'Как запуск, который у тебя сработал, плюс перевод по словам, короткий ответ и замер памяти в журнале. Работает и на этой странице, и на обычной.',
+    params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 1 } },
+  { id: 'hymt-1t-gloss', kind: 'gguf', gpu: false, fast: true, stream: true, prompt: 'glossary', lab: true, title: 'Hy-MT3 надёжно: 1 поток + глоссарий', note: 'То же, плюс деплой, прод, релиз в промпте, только если слово есть во фразе.',
+    params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 1 } },
+  { id: 'hymt-t2-cap', kind: 'gguf', gpu: false, fast: true, stream: true, prompt: 'official', lab: true, maxMB: 1792, needIso: true, title: 'Hy-MT3: 2 потока, общая память ограничена 1,8 ГБ', note: 'Проверка догадки: в режиме потоков движок заказывает у Safari общую память на 4 ГБ, а на айфонах это известная причина сбросов. Здесь заказ 1,8 ГБ.',
     params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 2 } },
   { id: 'hymt-cpu', kind: 'gguf', gpu: false, title: 'Hy-MT3 на процессоре, одна копия весов', note: 'Веса читаются из файла кусками по 32 МБ прямо в память движка (≈1,3 ГБ), рабочая память маленькая. По замеру вкладке дают ≈2,2 ГБ — должно влезть. Будет медленнее видеочипа.',
     params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false } },
@@ -186,7 +192,9 @@ function runTf(c) {
 
 async function runGguf(c, file) {
   step('Загружаю движок wllama 4.1.0', c.url ? 'модель по ссылке ' + c.url : 'файл ' + file.name + ', ' + fmtMB(file.size));
-  const { Wllama } = await import('../vendor/wllama-4.1.0/index.js');
+  // c.lab: копия движка с замером памяти WASM в журнале ('[heap] ...') и ограничением общей памяти потоков.
+  globalThis.LAB_MAX_MB = c.maxMB || 4096;
+  const { Wllama } = await import(c.lab ? '../vendor/wllama-4.1.0/index-lab.js' : '../vendor/wllama-4.1.0/index.js');
   const base = new URL('../vendor/wllama-4.1.0/', import.meta.url).href;
   let nativeLines = 0;
   const pass = (kind) => (...a) => {
@@ -194,7 +202,7 @@ async function runGguf(c, file) {
     if (!t || nativeLines > 500 || /^Loading "|Multithread enabled/.test(t) && nativeLines > 50) return;
     nativeLines++;
     if (kind === 'error') J.error('движок', t); else J.note('движок', t);
-    if (/buffer size|CPU|WebGPU|webgpu|offload|KV|compute|error|fail|memory/i.test(t)) setStatus(t.slice(0, 160));
+    if (/buffer size|CPU|WebGPU|webgpu|offload|KV|compute|error|fail|memory|\[heap\]/i.test(t)) setStatus(t.slice(0, 160));
   };
   // Сообщения движка уровня INFO (размеры буферов, слои на видеочипе) приходят как debug — пишем и их.
   wll = new Wllama({ default: base + 'wllama.wasm' }, { logger: { debug: pass('log'), log: pass('log'), warn: pass('warn'), error: pass('error') } });
