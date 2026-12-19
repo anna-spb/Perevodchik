@@ -5,7 +5,7 @@ import { createJournal, fmtMB, summarize, isNoise } from './journal.mjs';
 import { PHRASES, checkMeaning } from './phrases.mjs';
 import { hyPrompt, cleanOut } from './prompts.mjs';
 
-export const VERSION = '20 дек, 01:00';
+export const VERSION = '20 дек, 01:10';
 const J = createJournal(localStorage);
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -43,6 +43,7 @@ function envText(e) {
     'iOS ' + (e.ios || '?') + ', Safari ' + (e.safari || '?') + (e.standalone ? ', с экрана «Домой»' : ', вкладка Safari'),
     'JSPI: ' + (e.jspi ? 'есть' : 'нет') + ', relaxed SIMD: ' + (e.relaxedSimd ? 'есть' : 'нет'),
     'Хранилище сайта: занято ' + (e.storageUsedMB ?? '?') + ' МБ из ' + (e.storageQuotaMB ?? '?') + ' МБ (Safari обновляет эту цифру с опозданием)',
+    'Запрет back-forward cache: ' + (nostoreActive() ? 'действует' : 'ещё нет (заработает после обновления страницы)'),
   ].join('\n');
 }
 
@@ -65,6 +66,21 @@ function showCrashBanner() {
     '<br><small>Это было ' + (age < 1 ? 'только что' : age + ' мин назад') + '. Всё записано в журнал ниже.</small>';
   box.hidden = false;
   J.acknowledge();
+}
+
+// ---------- запрет back-forward cache ----------
+// WebKit не кладёт в back-forward cache страницу, чей HTTPS-ответ несёт Cache-Control: no-store
+// (BackForwardCache.cpp, canCacheLocalFrame). Обработчик unload в WebKit этому не мешает, а meta-тег заголовком не считается.
+// GitHub Pages заголовок не даёт, поэтому его ставит offline-nostore-sw.js — только на ответ этой страницы.
+// Действует со следующей загрузки страницы после установки.
+const NOSTORE_SW = 'offline-nostore-sw.js';
+function nostoreActive() { const c = navigator.serviceWorker && navigator.serviceWorker.controller; return !!(c && c.scriptURL.endsWith('/' + NOSTORE_SW)); }
+async function registerNostore() {
+  if (!('serviceWorker' in navigator)) { J.note('Запрет back-forward cache', 'service worker недоступен'); return; }
+  if (nostoreActive()) return;
+  try { await navigator.serviceWorker.register(NOSTORE_SW, { scope: 'offline-test.html', updateViaCache: 'none' }); J.note('Запрет back-forward cache', 'установлен, действует со следующей загрузки страницы'); }
+  catch (e) { J.note('Запрет back-forward cache не установлен', String(e && (e.message || e))); }
+  renderJournal();
 }
 
 // ---------- выгрузка ----------
@@ -221,8 +237,20 @@ export async function init() {
   $('ver').textContent = 'версия ' + VERSION;
   window.addEventListener('error', (e) => J.error('Ошибка страницы', (e.message || '') + ' ' + (e.filename || '') + ':' + (e.lineno || '')));
   window.addEventListener('unhandledrejection', (e) => J.error('Необработанный отказ', String(e.reason && (e.reason.message || e.reason))));
-  // Уход со страницы или перезагрузка: закрываем воркер движка сразу (terminate синхронный), не дожидаясь браузера.
-  window.addEventListener('pagehide', () => { J.note('Страница скрывается (pagehide)'); if (wll) unloadModel('при уходе со страницы'); });
+  // Уход со страницы или перезагрузка: закрываем воркер движка сразу. В wllama 4.1.0 exit() доходит до worker.terminate()
+  // синхронно, ещё до первого await, то есть до того, как WebKit заморозит страницу в back-forward cache
+  // (замороженный воркер WebKit не закрывает, а приостанавливает вместе с памятью: Worker::suspend, ReasonForSuspension::BackForwardCache).
+  window.addEventListener('pagehide', (e) => {
+    J.note('Страница скрывается (pagehide)', 'persisted=' + e.persisted + (e.persisted ? ' — Safari кладёт страницу в back-forward cache' : ''));
+    if (wll) unloadModel('при уходе со страницы');
+  });
+  // persisted=true здесь значит: страницу достали из back-forward cache, а не загрузили заново.
+  window.addEventListener('pageshow', (e) => {
+    const nav = (performance.getEntriesByType && performance.getEntriesByType('navigation')[0]) || {};
+    J.note('Страница показана (pageshow)', 'persisted=' + e.persisted + ', тип перехода: ' + (nav.type || '?') + ', запрет back-forward cache: ' + (nostoreActive() ? 'действует' : 'ещё нет'));
+    renderJournal();
+  });
+  registerNostore();
   document.addEventListener('visibilitychange', () => {
     const vis = document.visibilityState === 'visible';
     J.visibility(vis);

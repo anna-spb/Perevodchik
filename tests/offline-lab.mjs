@@ -135,5 +135,29 @@ async function openPage(store) {
   assert.ok(!log.some(l => l.startsWith('✖')));
 }
 
+// 6. offline-nostore-sw.js: ответ самой страницы получает Cache-Control: no-store, всё остальное уходит в sw.js приложения как было.
+{
+  const listeners = { fetch: [], install: [], activate: [] };
+  const fetched = [];
+  const self = { addEventListener: (t, f) => listeners[t].push(f), skipWaiting: () => {}, clients: { claim: async () => {} }, location: new URL('https://anna-spb.github.io/Perevodchik/offline-nostore-sw.js') };
+  const ctx = { self, location: self.location, URL, Headers, Response, Promise, Date,
+    caches: { open: async () => ({ match: async () => null, put: async () => {} }), keys: async () => [], match: async () => null, delete: async () => true },
+    fetch: async (u, o) => { fetched.push([String(u), o]); return new Response('<html>', { status: 200, headers: { 'Content-Type': 'text/html', 'Cache-Control': 'max-age=600' } }); } };
+  ctx.importScripts = (f) => { assert.equal(f, './sw.js'); new Function(...Object.keys(ctx), fs.readFileSync(new URL('../sw.js', import.meta.url), 'utf8'))(...Object.values(ctx)); };
+  new Function(...Object.keys(ctx), fs.readFileSync(new URL('../offline-nostore-sw.js', import.meta.url), 'utf8'))(...Object.values(ctx));
+  assert.equal(listeners.fetch.length, 2, 'свой обработчик первым, за ним обработчик sw.js');
+  const fire = (req) => { const ev = { request: req, stopped: false, resp: null, respondWith(p) { this.resp = p; }, stopImmediatePropagation() { this.stopped = true; } };
+    for (const f of listeners.fetch) { if (ev.stopped) break; f(ev); } return ev; };
+  const nav = fire({ url: 'https://anna-spb.github.io/Perevodchik/offline-test.html', mode: 'navigate', method: 'GET' });
+  const r = await nav.resp;
+  assert.ok(nav.stopped, 'sw.js страницу уже не обрабатывает');
+  assert.equal(r.headers.get('Cache-Control'), 'no-store');
+  assert.equal(r.status, 200);
+  assert.match(fetched[0][0], /offline-test\.html\?_=\d+$/); assert.equal(fetched[0][1].cache, 'no-store');
+  const wasm = fire({ url: 'https://anna-spb.github.io/Perevodchik/vendor/wllama-4.1.0/compat/wllama.wasm', mode: 'cors', method: 'GET' });
+  assert.ok(!wasm.stopped && wasm.resp, 'vendor/ отдаёт sw.js приложения, как раньше');
+  const wr = await wasm.resp; assert.equal(wr.headers.get('Cache-Control'), 'max-age=600', 'заголовки движка не тронуты');
+}
+
 console.log('offline-lab: все проверки прошли');
 process.exit(0);

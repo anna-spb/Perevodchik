@@ -17,3 +17,11 @@ https://anna-spb.github.io/Perevodchik/offline-test.html
   (версия «19 дек, 23:15»), на котором запуск дошёл до конца 5 раз из 7.
 
 Тест логики: `node tests/offline-lab.mjs` (нужен jsdom).
+
+## Back-forward cache (с версии «20 дек, 01:10»)
+- В журнале у каждого `pagehide` и `pageshow` записано `persisted`; у `pageshow` ещё тип перехода (`navigate`, `reload`, `back_forward`).
+- `offline-nostore-sw.js` (scope — только `offline-test.html`) ставит `Cache-Control: no-store` на ответ самой страницы:
+  WebKit не кладёт в back-forward cache HTTPS-страницу с таким заголовком (`Source/WebCore/history/BackForwardCache.cpp`, `canCacheLocalFrame`).
+  Остальные запросы обрабатывает подключённый через `importScripts` `sw.js` приложения, без изменений. Действует со следующей загрузки после установки.
+- По тому же файлу WebKit: при обновлении страницы (`FrameLoadType::Reload`) страница в back-forward cache не попадает никогда; обработчик `unload` кэшу не мешает.
+- На `pagehide` модель выгружается: `exit()` wllama 4.1.0 вызывает `worker.terminate()` синхронно, до заморозки страницы.
