@@ -63,12 +63,21 @@ async function openPage(store) {
   const store = new MemStore();
   const p = await openPage(store);
   const buttons = [...p.doc.querySelectorAll('button')].map(b => b.textContent);
-  assert.deepEqual(buttons, ['Hy-MT3: перевести 10 фраз (как в 19:00)', 'Отправить журнал', 'Скопировать сводку', 'Очистить журнал', 'Удалить модель из памяти сайта']);
+  assert.deepEqual(buttons, ['Hy-MT3: перевести 10 фраз (как в 19:00)', 'Hy-MT3: то же, но с паузами при загрузке', 'Отправить журнал', 'Скопировать сводку', 'Очистить журнал', 'Удалить модель из памяти сайта']);
   assert.match(p.doc.getElementById('env').textContent, /iOS 27 \(по версии Safari\)/);
   assert.match(p.doc.getElementById('ver').textContent, new RegExp(p.lab.VERSION));
   assert.equal(p.lab.RUN.engine, 'index-read-2315.js');
   assert.deepEqual(p.lab.RUN.read, { sync: true });
   assert.deepEqual(p.lab.RUN.params, { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 1 });
+  // вторая кнопка: то же самое, отличаются только паузы и копия движка с паузой
+  const R2 = p.lab.RUN_PAUSE;
+  assert.equal(R2.engine, 'index-read-pause.js');
+  assert.deepEqual(R2.params, p.lab.RUN.params);
+  assert.equal(R2.read.sync, true); assert.equal(R2.read.pauseMs, 300); assert.equal(R2.read.pauseEveryMB, 32); assert.match(R2.read.pingUrl, /\/offline\/pause-ping\.txt$/);
+  assert.equal(R2.afterLoadPauseMs, 3000);
+  p.doc.getElementById('run2').click();
+  await sleep(20);
+  assert.match(p.doc.getElementById('status').textContent, /Сначала выбери файл/);
   // без файла не запускается и не пишет ложный запуск
   p.doc.getElementById('run').click();
   await sleep(20);
@@ -157,6 +166,25 @@ async function openPage(store) {
   const wasm = fire({ url: 'https://anna-spb.github.io/Perevodchik/vendor/wllama-4.1.0/compat/wllama.wasm', mode: 'cors', method: 'GET' });
   assert.ok(!wasm.stopped && wasm.resp, 'vendor/ отдаёт sw.js приложения, как раньше');
   const wr = await wasm.resp; assert.equal(wr.headers.get('Cache-Control'), 'max-age=600', 'заголовки движка не тронуты');
+}
+
+// 7. Копия движка с паузой: отличается от index-read-2315.js только добавленными строками паузы; пауза спит и считает.
+{
+  const g = f => JSON.parse(fs.readFileSync(new URL('../vendor/wllama-4.1.0/' + f, import.meta.url), 'utf8').match(/var LLAMA_CPP_WORKER_CODE = (".*");/)[1]);
+  const a = g('index-read-2315.js').split('\n'), b = g('index-read-pause.js').split('\n');
+  const left = [...b]; for (const line of a) { const k = left.indexOf(line); assert.ok(k >= 0, 'строка старого движка пропала: ' + line); left.splice(k, 1); }
+  assert.ok(left.every(l => /labPause|labSleep|\[perevodchik pause\]|^\s*(\/\/|\}|\{|if|try|let|const|while|msg|Atomics|labPause|return|n\+\+)/.test(l) || l.trim() === ''), 'добавлено только про паузу');
+  const outA = fs.readFileSync(new URL('../vendor/wllama-4.1.0/index-read-2315.js', import.meta.url), 'utf8').split('\n').filter(l => !l.startsWith('var LLAMA_CPP_WORKER_CODE'));
+  const outB = fs.readFileSync(new URL('../vendor/wllama-4.1.0/index-read-pause.js', import.meta.url), 'utf8').split('\n').filter(l => !l.startsWith('var LLAMA_CPP_WORKER_CODE')).slice(1);
+  assert.deepEqual(outB, outA, 'вне кода воркера копии одинаковы');
+  // запуск labPauseSync в Node: Atomics.wait работает, 32 МБ → одна пауза ≈ 300 мс
+  const code = g('index-read-pause.js');
+  const body = code.slice(code.indexOf('let labPause = null;'), code.indexOf('// Called from EM_JS stub in cpp/wllama-patch.cpp. Without async read'));
+  const msgs = []; const selfObj = { LAB_READ: { sync: true, pauseMs: 300, pauseEveryMB: 32, pingUrl: 'x' } };
+  const fn = new Function('self', 'msg', 'performance', body + '; return labPauseSync;')(selfObj, (m) => msgs.push(m.args[0]), performance);
+  const t0 = performance.now(); fn(16 * 1048576); assert.ok(performance.now() - t0 < 50, 'до 32 МБ паузы нет'); fn(16 * 1048576);
+  const took = performance.now() - t0; assert.ok(took >= 280 && took < 1000, 'пауза 300 мс: ' + took);
+  assert.match(msgs[0], /Atomics\.wait работает/);
 }
 
 console.log('offline-lab: все проверки прошли');

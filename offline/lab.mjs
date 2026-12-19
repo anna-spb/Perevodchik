@@ -5,7 +5,7 @@ import { createJournal, fmtMB, summarize, isNoise } from './journal.mjs';
 import { PHRASES, checkMeaning } from './phrases.mjs';
 import { hyPrompt, cleanOut } from './prompts.mjs';
 
-export const VERSION = '20 дек, 01:10';
+export const VERSION = '20 дек, 01:20';
 const J = createJournal(localStorage);
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -17,6 +17,17 @@ export const RUN = {
   engine: 'index-read-2315.js',
   read: { sync: true },
   params: { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 1 },
+};
+
+// Вторая кнопка: всё то же, плюс две паузы. Движок index-read-pause.js = index-read-2315.js + пауза в синхронном чтении:
+// после каждых pauseEveryMB прочитанных МБ воркер спит pauseMs (Atomics.wait на маленькой общей памяти, без нагрузки на процессор;
+// если Atomics.wait нельзя, ждёт синхронный запрос к pause-ping.txt). afterLoadPauseMs — пауза после загрузки перед первой фразой.
+export const RUN_PAUSE = {
+  title: 'Hy-MT3: то же, но с паузами при загрузке',
+  engine: 'index-read-pause.js',
+  read: { sync: true, pauseMs: 300, pauseEveryMB: 32, pingUrl: new URL('pause-ping.txt', import.meta.url).href },
+  params: RUN.params,
+  afterLoadPauseMs: 3000,
 };
 
 let busy = false, wll = null, heartbeat = null;
@@ -94,30 +105,30 @@ async function unloadModel(why) {
 }
 
 // ---------- запуск ----------
-async function run() {
+async function run(cfg) {
   if (busy) return;
   const file = $('gguf').files && $('gguf').files[0];
   if (!file) { setStatus('Сначала выбери файл .gguf кнопкой выше', true); return; }
-  busy = true; $('run').disabled = true;
+  busy = true; $('run').disabled = true; $('run2').disabled = true;
   $('results').innerHTML = '';
   const env = await snapshotEnv();
-  J.startRun(RUN.title, Object.assign({ version: VERSION }, env, { file: file.name, fileMB: Math.round(file.size / 1048576) }));
+  J.startRun(cfg.title, Object.assign({ version: VERSION }, env, { file: file.name, fileMB: Math.round(file.size / 1048576) }));
   heartbeat = setInterval(() => J.alive(document.visibilityState === 'visible'), 2000);
   $('stay').hidden = false;
   try { const p = await navigator.storage.persist(); note('Хранилище закреплено', String(p)); } catch {}
-  try { await runModel(file); }
+  try { await runModel(file, cfg); }
   catch (err) { fail('Остановилось', (err && (err.message || err)) + ''); J.finish({ error: String(err && err.message || err) }); }
   finally {
     clearInterval(heartbeat); heartbeat = null; $('stay').hidden = true;
     await unloadModel('после запуска');
-    busy = false; $('run').disabled = false; renderJournal();
+    busy = false; $('run').disabled = false; $('run2').disabled = false; renderJournal();
   }
 }
 
-async function runModel(file) {
+async function runModel(file, RUN) {
   step('Загружаю движок wllama 4.1.0', 'файл ' + file.name + ', ' + fmtMB(file.size));
   globalThis.LAB_READ = RUN.read;
-  note('Чтение файла', 'синхронное чтение в воркере (FileReaderSync), без Asyncify');
+  note('Чтение файла', 'синхронное чтение в воркере (FileReaderSync), без Asyncify' + (RUN.read.pauseMs ? '; пауза ' + RUN.read.pauseMs + ' мс после каждых ' + RUN.read.pauseEveryMB + ' МБ' : ''));
   // ?v=версия: сервис-воркер приложения отдаёт vendor/ из кэша навсегда, без метки телефон взял бы старую копию.
   const { Wllama } = await import('../vendor/wllama-4.1.0/' + RUN.engine + '?v=' + encodeURIComponent(VERSION));
   const base = new URL('../vendor/wllama-4.1.0/', import.meta.url).href;
@@ -138,6 +149,11 @@ async function runModel(file) {
   await wll.loadModel([file], Object.assign({ log_level: 2 }, RUN.params));
   const loadMs = performance.now() - t0;
   step('Модель загружена', (loadMs / 1000).toFixed(1) + ' с');
+  if (RUN.afterLoadPauseMs) {
+    step('Пауза после загрузки', (RUN.afterLoadPauseMs / 1000) + ' с перед первой фразой');
+    const tp = performance.now(); await new Promise(r => setTimeout(r, RUN.afterLoadPauseMs));
+    note('Пауза после загрузки закончилась', ((performance.now() - tp) / 1000).toFixed(1) + ' с');
+  }
   const times = []; let bad = 0;
   for (let i = 0; i < PHRASES.length; i++) {
     const he = PHRASES[i].he;
@@ -206,7 +222,7 @@ export async function deleteSiteModel(env) {
 
 async function onDelete() {
   if (busy) return;
-  busy = true; $('run').disabled = true; $('del').disabled = true;
+  busy = true; $('run').disabled = true; $('run2').disabled = true; $('del').disabled = true;
   try {
     step('Удаляю модель из памяти сайта');
     const log = await deleteSiteModel({ storage: navigator.storage, caches: globalThis.caches, serviceWorker: navigator.serviceWorker });
@@ -216,7 +232,7 @@ async function onDelete() {
     setStatus(bad.length ? 'Не всё удалилось: ' + bad.join('; ') : freed ? 'Модель удалена из памяти сайта.' : 'Модели в памяти сайта не было, удалять нечего.', bad.length > 0);
     try { $('env').textContent = envText(await snapshotEnv()); } catch {}
   } catch (e) { fail('Удаление', e.message || String(e)); }
-  finally { busy = false; $('run').disabled = false; $('del').disabled = false; renderJournal(); }
+  finally { busy = false; $('run').disabled = false; $('run2').disabled = false; $('del').disabled = false; renderJournal(); }
 }
 
 // ---------- журнал наружу ----------
@@ -258,7 +274,9 @@ export async function init() {
   });
   showCrashBanner();
   $('run').textContent = RUN.title;
-  $('run').onclick = run;
+  $('run').onclick = () => run(RUN);
+  $('run2').textContent = RUN_PAUSE.title;
+  $('run2').onclick = () => run(RUN_PAUSE);
   $('del').onclick = onDelete;
   $('share').onclick = () => shareJournal();
   $('copySum').onclick = async () => { const t = summarize(J.entries()); try { await navigator.clipboard.writeText(t); setStatus('Сводка всех запусков скопирована'); } catch { $('dump').hidden = false; $('dump').value = t; $('dump').select(); } };
