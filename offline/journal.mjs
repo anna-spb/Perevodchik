@@ -88,7 +88,7 @@ export function summarize(entries, onlyLast = false) {
     else if (/^Фраза \d+$/.test(e.s)) cur.phrases.push(e.s.replace('Фраза ', '') + ') ' + e.i);
     else if (/^Скорость фразы/.test(e.s)) cur.speed.push(e.i);
     else if (e.s === 'движок' && /\[heap\] (\d+)/.test(e.i || '')) cur.heap = Math.max(cur.heap, +RegExp.$1);
-    else if (e.k === 'error' || /Multithread enabled|Изоляция|Потоков нет|^Учёт места|^Вывод|\[read\]|^Прогрев/.test((e.s || '') + ' ' + (e.i || ''))) cur.notes.push(e.s + (e.i ? ': ' + e.i : ''));
+    else if (e.k === 'error' || /Multithread enabled|Изоляция|Потоков нет|^Учёт места|^Вывод|\[read\]|^Прогрев|^Чтение файла/.test((e.s || '') + ' ' + (e.i || ''))) cur.notes.push(e.s + (e.i ? ': ' + e.i : ''));
   }
   const pad = n => String(n).padStart(2, '0');
   const ts = t => { const d = new Date(t); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };

@@ -251,8 +251,8 @@ async function openPage(store, workerBehaviour) {
   assert.equal(crashStreak(E, t + 3600000), 0);
   const lab = await import('../offline/lab.mjs');
   const ids = lab.CANDIDATES.map(c => c.id);
-  assert.deepEqual(ids.slice(0, 4), ['ab-a', 'ab-b', 'ab-c', 'ab-d']);
-  assert.ok(!lab.CANDIDATES[0].read && lab.CANDIDATES[1].read && lab.CANDIDATES[2].quiet && lab.CANDIDATES[3].warm);
+  assert.deepEqual(ids.slice(0, 5), ['ab-e', 'ab-a', 'ab-b', 'ab-c', 'ab-d']);
+  assert.ok(lab.CANDIDATES[0].read.sync && !lab.CANDIDATES[1].read && lab.CANDIDATES[2].read && lab.CANDIDATES[3].quiet && lab.CANDIDATES[4].warm);
 }
 
 console.log('offline-lab: все проверки прошли');
