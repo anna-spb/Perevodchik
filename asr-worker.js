@@ -15,6 +15,13 @@ const send = (type, extra) => postMessage(Object.assign({ type }, extra || {}));
 let M = null, recognizer = null, stream = null, creating = null;
 let lastPartial = '', audioSec = 0, busySec = 0, segStart = 0;
 
+// Free a temporary buffer at once: ArrayBuffer.prototype.transfer(0) releases the old contents right away in JSC,
+// instead of leaving them for the garbage collector of this (mostly idle) worker. Returns the MB freed.
+function freeNow(u8) {
+  try { const b = u8 && (u8.buffer || u8); const n = b.byteLength; if (b.transfer && n) { b.transfer(0); return n / 1048576; } } catch (_) {}
+  return 0;
+}
+
 async function readAll(r, label) { // whole body, with a progress line every 2 MB
   if (!r.body || !r.body.getReader) return new Uint8Array(await r.arrayBuffer());
   const rd = r.body.getReader(), parts = []; let got = 0, shown = 0;
@@ -23,7 +30,7 @@ async function readAll(r, label) { // whole body, with a progress line every 2 M
     parts.push(value); got += value.length;
     if (got - shown > 2e6) { shown = got; send('progress', { message: label(got) }); }
   }
-  const buf = new Uint8Array(got); let o = 0; for (const p of parts) { buf.set(p, o); o += p.length; }
+  const buf = new Uint8Array(got); let o = 0; for (const p of parts) { buf.set(p, o); o += p.length; freeNow(p); }
   return buf;
 }
 
@@ -108,17 +115,19 @@ async function create(opts) {
   send('progress', { message: 'Готовлю движок распознавания…' });
   importScripts(new URL('sherpa-onnx-wasm-web.js', VENDOR).href, new URL('sherpa-onnx-asr.js', VENDOR).href);
   M = await self.createSherpaModule({ wasmBinary: wasm, print: () => {}, printErr: () => {} });
+  let freedMB = freeNow(wasm); // the engine is compiled: its 15 MB of bytes are not needed any more
   const cache = self.caches ? await self.caches.open(CACHE).catch(() => null) : null;
   const bases = (opts && opts.bases) || DEFAULT_BASES;
   let done = 0, fromNet = false;
   const TOTAL = 72.3e6;
   const files = (opts && opts.files) || FILES; // tests swap in another model
+  const held = [];
   for (const name of files) {
     let { bytes, cached } = await fileBytes(cache, name, bases, done, TOTAL);
     if (!cached) fromNet = true;
     done += bytes.length;
     M.FS.writeFile('/' + name, bytes, { canOwn: true }); // MEMFS keeps this very buffer: no second JS copy of the model
-    bytes = null;
+    held.push(bytes); bytes = null;
   }
   send('progress', { message: 'Запускаю распознавание иврита…' });
   const cfg = {
@@ -134,7 +143,9 @@ async function create(opts) {
   if (opts && opts.modelConfig) cfg.modelConfig = opts.modelConfig;
   recognizer = createOnlineRecognizer(M, cfg);
   for (const name of files) { try { M.FS.unlink('/' + name); } catch (_) {} } // the engine holds its own copy now
-  send('ready', Object.assign({ ms: Date.now() - t0, fromNet }, heapStats(M.HEAPU8)));
+  for (const b of held) freedMB += freeNow(b); // the model files in JS: freed now, not at the next garbage collection
+  held.length = 0;
+  send('ready', Object.assign({ ms: Date.now() - t0, fromNet, freedMB: Math.round(freedMB) }, heapStats(M.HEAPU8)));
 }
 
 // How much of the wasm memory was really written: 64 KB pages with any non-zero byte (untouched pages are all zero
@@ -164,6 +175,7 @@ let chain = Promise.resolve(), n = 0;
 onmessage = ({ data: d }) => {
   chain = chain.then(async () => {
     if (d.type === 'fetch') { await fetchOnly(d.opts); return; }
+    if (d.type === 'heap') { send('heap', M ? heapStats(M.HEAPU8) : {}); return; }
     if (d.type === 'init') { if (!creating) creating = create(d.opts).catch(e => { creating = null; throw e; }); await creating; return; }
     if (!recognizer) return;
     if (d.type === 'start') { if (stream) stream.free(); stream = recognizer.createStream(); lastPartial = ''; audioSec = busySec = segStart = 0; n = 0; return; }

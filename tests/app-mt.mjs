@@ -145,7 +145,8 @@ assert.equal(splitWords(Array(60).fill('מילה').join(' ')).length, 3);
           if (m.type === 'fetch') { order.push('распознавание: скачивание'); setTimeout(() => { this.onmessage({ data: { type: 'progress', message: 'Скачиваю распознавание иврита: 10 из ≈72 МБ (один раз)…' } });
             for (const f of ['tokens.txt', 'decoder.int8.onnx', 'joiner.int8.onnx', 'encoder.int8.onnx']) { cached.add('https://model.local/' + f); this.onmessage({ data: { type: 'stored', file: f, bytes: 5e6, how: 'потоком' } }); }
             order.push('распознавание: скачано'); this.onmessage({ data: { type: 'fetched' } }); }, 5); }
-          if (m.type === 'init') { order.push('распознавание: запуск'); setTimeout(() => this.onmessage({ data: { type: 'ready', ms: 900, heapMB: 512, usedMB: 187, scanMs: 120 } }), 5); }
+          if (m.type === 'init') { order.push('распознавание: запуск'); setTimeout(() => this.onmessage({ data: { type: 'ready', ms: 900, heapMB: 512, usedMB: 187, scanMs: 120, freedMB: 87 } }), 5); }
+          if (m.type === 'heap') setTimeout(() => this.onmessage({ data: { type: 'heap', heapMB: 512, usedMB: 99 } }), 1);
         }
         terminate() { this.dead = 1; } };
       w.__mtImport = async () => ({ createMt: (ver, u) => createMt(ver, u, { storage: w.localStorage, idb: fakeIdb(), importEngine: loggedEngine }) });
@@ -157,13 +158,14 @@ assert.equal(splitWords(Array(60).fill('מילה').join(' ')).length, 3);
   Object.defineProperty($('#mtfile'), 'files', { value: [model()], configurable: true });
   $('#mtfile').dispatchEvent(new w.Event('change')); await sleep(400);
   assert.match($('#mtst').textContent, /через 3 с гружу перевод/, 'распознавание готово, ждём 3 с');
+  assert.match(w.__t.mt.journal.text(), /Жду (2\.\d|3) с перед загрузкой перевода/, 'полные 3 с от нажатия');
   assert.deepEqual(order, ['распознавание: запуск'], 'перевод ещё не начинал грузиться');
   await sleep(3000);
   assert.match($('#mtst').textContent, /Перевод готов ✓/); assert.equal($('#mtpick').style.display, 'none');
   assert.deepEqual(order, ['распознавание: запуск', 'перевод: движок'], 'порядок: сначала распознавание (меньший), потом перевод; распознавание не выгружается');
   assert.equal(workers.length, 1); assert.ok(!workers[0].dead, 'распознавание осталось в памяти');
   const jt = w.__t.mt.journal.text();
-  for (const x of ['Загружаю распознавание иврита в воркер', 'Распознавание готово | 0.9 с, из телефона; память распознавания: 512 МБ wasm, записано ≈187 МБ', 'Жду 3 с после запуска распознавания', 'Модель загружена'])
+  for (const x of ['Загружаю распознавание иврита в воркер', 'Распознавание готово | 0.9 с, из телефона; память распознавания: 512 МБ wasm, записано ≈187 МБ', 'Жду 3 с перед загрузкой перевода', 'Память распознавания на пике перевода | 512 МБ wasm, записано ≈99 МБ', 'временные буферы освобождены сразу: 87 МБ', 'Модель загружена'])
     assert.ok(jt.includes(x), 'в журнале нет: ' + x);
   assert.ok(jt.indexOf('Распознавание готово') < jt.indexOf('Гружу модель в движок'));
   // распознавание: одна строка

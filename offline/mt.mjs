@@ -77,7 +77,7 @@ export function createMt(ver, ui, env = {}) {
       if (kind !== 'error' && isNoise({ s: 'движок', i: t })) return;
       n++;
       const pm = t.match(/^\[pause\] (.*)$/);
-      if (pm) { const x = pm[1], k = x.indexOf(': '); if (/^Пауза окончена/.test(x)) J.step('Пауза окончена', (k > 0 ? x.slice(k + 2) + '; ' : '') + 'движок создаёт контекст'); else if (/^Файл дочитан/.test(x)) { J.step(x); status('Перевод: файл прочитан, пауза 3 с…', 'busy'); } else if (/^Память/.test(x)) J.note('Память перевода', x.replace(/^Память движка перевода: /, '')); else J.note('Пауза', x); return; }
+      if (pm) { const x = pm[1], k = x.indexOf(': '); if (/^Пауза окончена/.test(x)) J.step('Пауза окончена', (k > 0 ? x.slice(k + 2) + '; ' : '') + 'движок создаёт контекст'); else if (/^Файл дочитан/.test(x)) { J.step(x); status('Перевод: файл прочитан, пауза 3 с…', 'busy'); try { ui.onPeak && ui.onPeak(); } catch {} } else if (/^Память/.test(x)) J.note('Память перевода', x.replace(/^Память движка перевода: /, '')); else J.note('Пауза', x); return; }
       if (kind === 'error') J.error('движок', t); else J.note('движок', t);
     };
     return { debug: pass('log'), log: pass('log'), warn: pass('warn'), error: pass('error') };

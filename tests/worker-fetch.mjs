@@ -38,6 +38,8 @@ const sizes = { 'tokens.txt': 5000, 'decoder.int8.onnx': 2.5e6, 'joiner.int8.onn
   vm.createContext(ctx); vm.runInContext(code, ctx);
   const u8 = new Uint8Array(64 * 1048576); for (let p = 0; p < 32; p++) u8[p * 65536 * 2 + 5] = 1; // 32 записанные страницы = 2 МБ
   const st = ctx.heapStats(u8); assert.equal(st.heapMB, 64); assert.equal(st.usedMB, 2);
+  const tmp = new Uint8Array(3 * 1048576); assert.equal(ctx.freeNow(tmp), 3); assert.equal(tmp.buffer.byteLength, 0, 'буфер отдан сразу (transfer(0))');
+  assert.equal(ctx.freeNow(null), 0);
   assert.match(code, /M\.FS\.writeFile\('\/' \+ name, bytes, \{ canOwn: true \}\)/, 'модель в MEMFS без второй копии');
 }
 console.log('worker-fetch: все проверки прошли');

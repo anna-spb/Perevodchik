@@ -173,7 +173,7 @@ async function openPage(store) {
   const g = f => JSON.parse(fs.readFileSync(new URL('../vendor/wllama-4.1.0/' + f, import.meta.url), 'utf8').match(/var LLAMA_CPP_WORKER_CODE = (".*");/)[1]);
   const a = g('index-read-2315.js').split('\n'), b = g('index-read-pause.js').split('\n');
   const left = [...b]; for (const line of a) { const k = left.indexOf(line); assert.ok(k >= 0, 'строка старого движка пропала: ' + line); left.splice(k, 1); }
-  assert.ok(left.every(l => /labPause|labSleep|labAfterPause|\[perevodchik pause\]|^\s*(\/\/|\}|\{|if|try|let|const|while|for|msg|Atomics|return|n\+\+)/.test(l) || l.trim() === ''), 'добавлено только про паузу: ' + left.join(' / '));
+  assert.ok(left.every(l => /labPause|labSleep|labAfterPause|labFree|labPieces|\[perevodchik pause\]|^\s*(\/\/|\}|\{|if|try|let|const|while|for|catch|msg|Atomics|return|n\+\+)/.test(l) || l.trim() === ''), 'добавлено только про паузу: ' + left.join(' / '));
   const outA = fs.readFileSync(new URL('../vendor/wllama-4.1.0/index-read-2315.js', import.meta.url), 'utf8').split('\n').filter(l => !l.startsWith('var LLAMA_CPP_WORKER_CODE'));
   const outB = fs.readFileSync(new URL('../vendor/wllama-4.1.0/index-read-pause.js', import.meta.url), 'utf8').split('\n').filter(l => !l.startsWith('var LLAMA_CPP_WORKER_CODE')).slice(1);
   assert.deepEqual(outB, outA, 'вне кода воркера копии одинаковы');
@@ -183,6 +183,9 @@ async function openPage(store) {
   const msgs = []; const selfObj = { LAB_READ: { sync: true, pauseAtEndMs: 3000, pingUrl: 'x' } };
   const fsFiles = { 'm.gguf': { size: 1000 } };
   const fn = new Function('self', 'msg', 'performance', 'fsFiles', body + '; return labPauseAtEnd;')(selfObj, (m) => msgs.push(m.args[0]), performance, fsFiles);
+  // освобождение кусков чтения сразу
+  const fr = new Function('self', 'msg', 'performance', 'fsFiles', code.slice(code.indexOf('const labPauseDone = {};'), code.indexOf('const labSleep')) + '; return { labFree, labPieces };')(selfObj, () => {}, performance, fsFiles);
+  const piece = new Uint8Array(2 * 1048576); fr.labFree(piece); assert.equal(piece.buffer.byteLength, 0); assert.deepEqual(fr.labPieces, { pieces: 1, freed: 1, freedMB: 2, failed: 0 });
   let t0 = performance.now(); fn('m.gguf', 600); assert.ok(performance.now() - t0 < 50, 'середина файла — без паузы'); assert.equal(msgs.length, 0);
   t0 = performance.now(); fn('m.gguf', 1000); const took = performance.now() - t0;
   assert.ok(took >= 2900 && took < 4000, 'пауза 3 с: ' + took);
