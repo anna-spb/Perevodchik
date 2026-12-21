@@ -98,7 +98,7 @@ assert.equal(splitWords(Array(60).fill('מילה').join(' ')).length, 3);
     const mt = createMt('v', ui, { storage: store, idb, importEngine: fakeEngine({ hang: true }).importEngine });
     statusLog.length = 0; mt.boot(); await sleep(30);
     if (i < MAX_TRIES) { assert.equal(mt.state, 'loading', 'повтор ' + i); assert.match(mt.journal.text(), new RegExp('Повторяю загрузку сама \\| попытка ' + (i + 1))); }
-    else { assert.equal(mt.state, 'failed'); assert.match(statusLog.at(-1)[0], /обрывалась 3 раза подряд/); }
+    else { assert.equal(mt.state, 'failed'); assert.match(statusLog.at(-1)[0], /сейчас оборвалась 3 раза подряд/); }
     assert.ok(statusLog.some(([a, b]) => a === 'ERR' && /оборвалась на шаге/.test(b)), 'обрыв в журнале ошибок');
   }
   // по кнопке — снова пробует, и удачная загрузка сбрасывает счётчик
@@ -120,6 +120,26 @@ assert.equal(splitWords(Array(60).fill('מילה').join(' ')).length, 3);
   assert.equal(await b.start(null), true, 'по кнопке грузится');
   // журнал прогона пережил «краш»
   assert.match(b.journal.text(), /Нажала «Слушать»/);
+}
+
+// 3в. Открыла не сразу после падений (например, после перезагрузки телефона) или новая версия: счётчик сброшен,
+// красного «оборвалась 5 раз» нет, сама не грузит, спокойная подсказка и кнопка
+{
+  const store = new MemStore(), idb = fakeIdb(); let clock = Date.now();
+  const a = createMt('v1', ui, { storage: store, idb, importEngine: fakeEngine({ hang: true }).importEngine, now: () => clock });
+  a.start(model()); await sleep(30); store.setItem('mt.tries', '5'); store.setItem('mt.ver', 'v1'); // «вкладка умерла», в счётчике 5 с прошлых раз
+  clock += 10 * 60 * 1000; statusLog.length = 0;
+  const eng = fakeEngine(); const b = createMt('v1', ui, { storage: store, idb, importEngine: eng.importEngine, now: () => clock });
+  assert.equal(await b.boot(), false); assert.equal(eng.seen.urls.length, 0, 'сама не грузит');
+  assert.equal(store.getItem('mt.tries'), '0', 'счётчик сброшен');
+  assert.deepEqual(statusLog.at(-1), ['В прошлые разы загрузка перевода обрывалась. Нажми «Загрузить перевод», когда будешь готова.', ''], 'без красного');
+  assert.match(b.journal.text(), /Счётчик обрывов сброшен \| открыто не сразу после падения/);
+  assert.equal(await b.start(null), true, 'по кнопке грузится'); b.onHide(false);
+  // новая версия после свежего падения с большим счётчиком: счёт с нуля, автоповтор идёт
+  const c = createMt('v1', ui, { storage: store, idb, importEngine: fakeEngine({ hang: true }).importEngine, now: () => clock });
+  c.start(null); await sleep(30); store.setItem('mt.tries', '7');
+  const eng2 = fakeEngine(); const d = createMt('v2', ui, { storage: store, idb, importEngine: eng2.importEngine, now: () => clock + 5000 });
+  assert.equal(await d.boot(), true); assert.equal(store.getItem('mt.tries'), '0', 'удачная загрузка'); assert.match(d.journal.text(), /новая версия v2/); d.onHide(false);
 }
 
 // 4. Ошибка загрузки (не обрыв): видно сообщение, перевода нет, строки не ждут вечно

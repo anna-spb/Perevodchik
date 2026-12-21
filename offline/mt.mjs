@@ -10,7 +10,8 @@ export const ENGINE = 'index-read-pause.js';
 export const MAX_TRIES = 3; // столько обрывов загрузки подряд — дальше только по кнопке
 export const MAX_WORDS = 25; // длинную строку переводим кусками: контекст модели 256 токенов
 export const RUN_LOAD = 'Загрузка перевода', RUN_WORK = 'Перевод', RUN_ASR = 'Запуск распознавания';
-const K = { log: 'mt.journal.v1', run: 'mt.run.v1', tries: 'mt.tries', stored: 'mt.stored' };
+const K = { log: 'mt.journal.v1', run: 'mt.run.v1', tries: 'mt.tries', stored: 'mt.stored', ver: 'mt.ver' };
+const FRESH_MS = 2 * 60 * 1000; // падение «только что»: открытие меньше чем через 2 мин
 const DB = 'perevodchik-mt', STORE = 'f', KEY = 'gguf';
 
 // ---------- IndexedDB: файл модели лежит в телефоне, чтобы после обрыва загрузить его снова без выбора ----------
@@ -146,25 +147,40 @@ export function createMt(ver, ui, env = {}) {
   }
 
   // При открытии: был ли обрыв; если модель в телефоне — грузим сами (после обрыва — не больше MAX_TRIES раз подряд).
+  // Счётчик обрывов нужен только для автоповтора сразу после падения. При новой версии и при открытии не сразу после
+  // падения (свежее — меньше FRESH_MS назад) он сбрасывается; о прошлых падениях — спокойная подсказка и кнопка, без автозагрузки.
   async function boot() {
-    const c = crash;
+    const now = (env.now || Date.now)();
+    const c = crash, fresh = !!(c && now - (c.alive || c.stageAt || 0) < FRESH_MS);
     let tries = +get(K.tries) || 0;
+    const hadFailures = tries > 0 || (c && !fresh);
+    if (get(K.ver) !== ver) { if (tries) J.note('Счётчик обрывов сброшен', 'новая версия ' + ver); tries = 0; set(K.ver, ver); }
+    if (!fresh && tries) { J.note('Счётчик обрывов сброшен', 'открыто не сразу после падения'); tries = 0; }
+    if (fresh && c.candidate === RUN_LOAD) tries++;
+    set(K.tries, String(tries));
     if (c) {
-      if (c.candidate === RUN_LOAD) { tries++; set(K.tries, String(tries)); }
-      const where = c.candidate === RUN_LOAD ? ' (при загрузке перевода, ' + tries + '-й раз подряд)' : c.candidate === RUN_WORK ? ' (перевод был загружен)' : ' (при запуске распознавания)';
-      try { ui.err('Перевод', 'вкладка оборвалась на шаге «' + c.stage + '»' + where); } catch {}
+      const where = c.candidate === RUN_LOAD ? ' (при загрузке перевода' + (fresh ? ', ' + tries + '-й раз подряд)' : ')') : c.candidate === RUN_WORK ? ' (перевод был загружен)' : ' (при запуске распознавания)';
+      try { ui.err('Перевод', 'вкладка оборвалась на шаге «' + c.stage + '»' + where + (fresh ? '' : ', ' + Math.round((now - (c.alive || 0)) / 60000) + ' мин назад')); } catch {}
     }
-    J.note('Приложение открыто', 'версия ' + ver);
+    J.note('Приложение открыто', 'версия ' + ver + (c ? (fresh ? ', сразу после падения' : ', прошлое падение было давно') : ''));
     const s = await stored();
+    if (!s) { state = 'none'; if (fresh && c.candidate === RUN_LOAD) status('Загрузка перевода оборвалась. Выбери файл модели ещё раз.', 'bad'); return false; }
     // упало, когда перевод уже был в памяти (распознавание, «Слушать», перевод строки): сама не гружу, иначе упадёт по кругу
-    if (s && c && c.candidate === RUN_WORK) {
-      state = 'failed'; J.note('Перевод сама не гружу', 'прошлый раз упало на шаге «' + c.stage + '», когда перевод уже был загружен');
-      status('Прошлый раз приложение упало на шаге «' + c.stage + '». Перевод сама не гружу: нажми «Загрузить перевод».', 'bad');
+    if (fresh && c.candidate === RUN_WORK) {
+      state = 'failed'; J.note('Перевод сама не гружу', 'только что упало на шаге «' + c.stage + '», когда перевод уже был загружен');
+      status('Только что приложение упало на шаге «' + c.stage + '». Перевод сама не гружу: нажми «Загрузить перевод».', 'bad');
       return false;
     }
-    if (!s) { state = 'none'; if (c && c.candidate === RUN_LOAD) status('Загрузка перевода оборвалась. Выбери файл модели ещё раз.', 'bad'); return false; }
-    if (tries >= MAX_TRIES) { state = 'failed'; status('Загрузка перевода обрывалась ' + tries + ' раза подряд. Нажми «Загрузить перевод», чтобы попробовать ещё.', 'bad'); return false; }
-    if (c && c.candidate === RUN_LOAD) J.note('Повторяю загрузку сама', 'попытка ' + (tries + 1) + ' из ' + MAX_TRIES);
+    if (fresh && c.candidate === RUN_LOAD) {
+      if (tries >= MAX_TRIES) { state = 'failed'; status('Загрузка перевода сейчас оборвалась ' + tries + ' раза подряд. Нажми «Загрузить перевод», чтобы попробовать ещё.', 'bad'); return false; }
+      J.note('Повторяю загрузку сама', 'попытка ' + (tries + 1) + ' из ' + MAX_TRIES);
+      return start(null);
+    }
+    if (hadFailures) { // открыла заново после прошлых падений: не гружу сама, чтобы она решала, когда
+      state = 'failed'; J.note('Перевод сама не гружу', 'в прошлые разы загрузка обрывалась; жду кнопку');
+      status('В прошлые разы загрузка перевода обрывалась. Нажми «Загрузить перевод», когда будешь готова.', '');
+      return false;
+    }
     return start(null);
   }
 
