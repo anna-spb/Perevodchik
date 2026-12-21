@@ -66,6 +66,7 @@ details{font-size:15px}
       <label><small>Конец фразы: сколько тишины ждать</small>
         <select id="pause"><option value="0.4">0.4 с: быстрее, но фразы рвутся</option><option value="0.6" selected>0.6 с</option><option value="0.9">0.9 с: фразы целее</option></select></label>
       <label style="display:flex;gap:8px;align-items:center"><input id="ns" type="checkbox" style="width:auto;min-height:0"><small>Шумодав iPhone. Убирает фоновый шум, но может глушить дальние голоса.</small></label>
+      <label style="display:flex;gap:8px;align-items:center"><input id="oldds" type="checkbox" style="width:auto;min-height:0"><small>Старое понижение частоты звука (для сравнения). Выключено: звук идёт в распознавание как есть.</small></label>
       <div class="row"><button id="asrmem">Замер памяти распознавания (4 варианта, ≈1 мин)</button></div>
       <div class="row"><button id="mtshare">Поделиться журналом</button><button id="mtdel">Удалить модель перевода из телефона</button></div>
       <details id="errlog"><summary><small>Журнал ошибок (<span id="errn">0</span>)</small></summary>
@@ -78,7 +79,7 @@ details{font-size:15px}
 <script>
 {
 // Hebrew speech recognition on the phone itself (asr-worker.js). Nothing is sent anywhere.
-const VER = '21 дек, 09:49';
+const VER = '21 дек, 09:55';
 const $ = s => document.querySelector(s);
 $('#ver').textContent = VER;
 // После падения вкладки Safari может открыть старую копию страницы. Сверяю с version.txt на сайте и, если версия новее,
@@ -105,6 +106,8 @@ applyFs();
 $('#fsm').onclick = () => { fs = Math.max(16, fs - 3); applyFs(); };
 $('#fsp').onclick = () => { fs = Math.min(56, fs + 3); applyFs(); };
 $('#ns').checked = ls.get('gm-ns') === '1';
+$('#oldds').checked = ls.get('asr-oldds') === '1';
+$('#oldds').onchange = () => { ls.set('asr-oldds', $('#oldds').checked ? '1' : '0'); if (on) say('Это включится со следующего нажатия «Слушать».'); };
 $('#ns').onchange = () => { ls.set('gm-ns', $('#ns').checked ? '1' : '0'); if (on) say('Шумодав включится со следующего нажатия «Слушать».'); };
 
 /* ---------- error journal: last 20, kept between launches ---------- */
@@ -216,13 +219,18 @@ function onAsr(d) {
   if (d.type === 'error') { asrFail(d.message); return; }
   if (d.type === 'heap') { jnote('Память распознавания на пике перевода', (d.heapMB || '?') + ' МБ wasm, записано ≈' + (d.usedMB ?? '?') + ' МБ'); return; }
   if (d.type === 'partial') { partial = d.text || ''; showPartial(); return; }
-  if (d.type === 'final') { partial = ''; showPartial(); phrases++; addLine(d.text); showCnt(); return; }
+  if (d.type === 'final') {
+    partial = ''; showPartial(); phrases++;
+    const why = { pause: 'конец по паузе', length: 'обрезана по длине 6 с', stop: 'нажала «Стоп»', cut: 'обрезана' }[d.reason] || (d.reason || '?');
+    jnote('Строка ' + (++lineNo), why + ', ' + Math.max(0, (d.audioAt || 0) - (d.startAt || 0)).toFixed(1) + ' с звука, ' + String(d.text).split(/\s+/).filter(Boolean).length + ' слов');
+    addLine(d.text); showCnt(); return;
+  }
   if (d.type === 'speed') { rtf = d.rtf; if (d.audioSec != null) doneSec = d.audioSec; showCnt(); return; }
   if (d.type === 'finished') { const f = finishedCb; finishedCb = null; f && f(); }
 }
 
 /* ---------- microphone ---------- */
-let on = false, ctx = null, src = null, node = null, proc = null, stream = null, lock = null, startedAt = 0, flushed = null, stopping = null, preBuf = [], preLen = 0;
+let lineNo = 0, on = false, ctx = null, src = null, node = null, proc = null, stream = null, lock = null, startedAt = 0, flushed = null, stopping = null, preBuf = [], preLen = 0;
 const rms = f => { let s = 0; for (let i = 0; i < f.length; i++) s += f[i] * f[i]; return Math.sqrt(s / f.length); };
 function downsample16(f, from) {
   const ratio = from / 16000, len = Math.floor(f.length / ratio), out = new Float32Array(len);
@@ -230,18 +238,18 @@ function downsample16(f, from) {
   return out;
 }
 // Учёт звука для журнала: сколько записал микрофон за реальное время (пропуски звука) и насколько распознавание отстаёт.
-let capSamples = 0, sentSamples = 0, doneSec = 0, soundTimer = null;
+let capSec = 0, sentSec = 0, doneSec = 0, soundTimer = null, inRate = 16000, oldDs = false; // inRate: частота, которую получает распознавание
 function soundReport() {
   if (!startedAt) return;
-  const wall = (Date.now() - startedAt) / 1000, cap = capSamples / 16000, lag = sentSamples / 16000 - doneSec;
+  const wall = (Date.now() - startedAt) / 1000, cap = capSec, lag = sentSec - doneSec;
   jnote('Звук', 'за ' + wall.toFixed(0) + ' с микрофон дал ' + cap.toFixed(1) + ' с звука' + (wall - cap > 1 ? ' (не хватает ' + (wall - cap).toFixed(1) + ' с — пропуски)' : '') + '; распознавание отстаёт на ' + Math.max(0, lag).toFixed(1) + ' с, тратит ' + Math.round(rtf * 100) + '% времени речи' + (mt && mt.queued ? '; ждут перевода ' + mt.queued : ''));
 }
 function onPcm(f) {
   lvl.style.width = Math.min(100, rms(f) * 400) + '%';
-  capSamples += f.length;
-  if (asrLive) { sentSamples += f.length; asr.postMessage({ type: 'audio', samples: f }, [f.buffer]); return; }
+  capSec += f.length / inRate;
+  if (asrLive) { sentSec += f.length / inRate; asr.postMessage({ type: 'audio', samples: f, rate: inRate }, [f.buffer]); return; }
   preBuf.push(f); preLen += f.length; // said before the recognizer was ready: keep the last 20 s
-  while (preLen > 16000 * 20) preLen -= preBuf.shift().length;
+  while (preLen > inRate * 20) preLen -= preBuf.shift().length;
 }
 function stopMic() {
   try { node && node.disconnect(); proc && proc.disconnect(); src && src.disconnect(); } catch (_) {}
@@ -264,26 +272,27 @@ async function start() {
   if (!on) { stopMic(); return; }
   try { lock = await navigator.wakeLock.request('screen'); } catch (_) {}
   if (ctx.state === 'suspended') try { await ctx.resume(); } catch (_) {}
+  oldDs = $('#oldds').checked; inRate = oldDs ? 16000 : ctx.sampleRate; capSec = sentSec = 0;
   src = ctx.createMediaStreamSource(stream);
   const mute = ctx.createGain(); mute.gain.value = 0; mute.connect(ctx.destination);
   try {
-    await ctx.audioWorklet.addModule('capture16.js');
-    node = new AudioWorkletNode(ctx, 'capture16');
+    await ctx.audioWorklet.addModule('capture16.js?v=' + encodeURIComponent(VER));
+    node = new AudioWorkletNode(ctx, 'capture16', { processorOptions: { raw: !oldDs } });
     node.port.onmessage = ({ data }) => { if (data === 'flushed') { const f = flushed; flushed = null; f && f(); return; } onPcm(data); };
     src.connect(node); node.connect(mute);
   } catch (_) { // no AudioWorklet: the older way
     node = null; proc = ctx.createScriptProcessor(4096, 1, 1);
-    proc.onaudioprocess = ev => onPcm(downsample16(new Float32Array(ev.inputBuffer.getChannelData(0)), ctx.sampleRate));
+    proc.onaudioprocess = ev => { const x = new Float32Array(ev.inputBuffer.getChannelData(0)); onPcm(oldDs ? downsample16(x, ctx.sampleRate) : x); };
     src.connect(proc); proc.connect(mute);
   }
-  startedAt = Date.now(); jnote('Микрофон пишет', 'частота звука ' + ctx.sampleRate + ' Гц → 16 кГц');
-  capSamples = sentSamples = 0; doneSec = 0; clearInterval(soundTimer); soundTimer = setInterval(soundReport, 15000);
+  startedAt = Date.now(); jnote('Микрофон пишет', 'частота звука ' + ctx.sampleRate + ' Гц; ' + (oldDs ? 'старый путь: понижаю до 16 кГц своим усреднением' : 'новый путь: отдаю распознаванию ' + ctx.sampleRate + ' Гц как есть, частоту понижает sherpa'));
+  capSec = sentSec = 0; doneSec = 0; lineNo = 0; clearInterval(soundTimer); soundTimer = setInterval(soundReport, 15000);
   if (!asrReady) say(ls.get('st-asr-ok') === '1' ? 'Запускаю распознавание иврита… Микрофон уже пишет.' : 'Первый запуск: скачиваю распознавание иврита (≈72 МБ, один раз). Микрофон уже пишет.');
   if (mt && mt.loading) { say('Жду, пока загрузится перевод… Микрофон уже пишет.'); await mt.loading; if (!on) return; } // не грузить оба движка сразу: пик памяти
   try { await asrWarm(); } catch (_) { return; } // asrFail has told what went wrong
   if (!on) return;
-  asr.postMessage({ type: 'start' }); asrLive = true;
-  for (const f of preBuf) { sentSamples += f.length; asr.postMessage({ type: 'audio', samples: f }, [f.buffer]); }
+  asr.postMessage({ type: 'start', rate: inRate }); asrLive = true;
+  for (const f of preBuf) { sentSec += f.length / inRate; asr.postMessage({ type: 'audio', samples: f, rate: inRate }, [f.buffer]); }
   preBuf = []; preLen = 0;
   jstep('Слушаю', 'распознавание и ' + (mt && mt.state === 'ready' ? 'перевод работают' : 'без перевода'));
   say('Слушаю. Иврит появляется строкой по ходу речи' + (mt && mt.state === 'ready' ? ', под ним перевод.' : '.'));

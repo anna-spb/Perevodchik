@@ -11,7 +11,7 @@ const dom = new JSDOM(html, { url: 'https://anna-spb.github.io/Perevodchik/', ru
     w.fetch = async u => { nets.push(String(u)); throw new Error('no network in this app'); };
     w.Worker = class { constructor(u) { this.u = u; this.sent = []; workers.push(this); } postMessage(m) { this.sent.push(m); } terminate() { this.dead = 1; } };
     class Node { connect() {} disconnect() {} }
-    w.AudioWorkletNode = class extends Node { constructor() { super(); this.port = { posted: [], postMessage: m => { this.port.posted.push(m); if (m === 'flush') setTimeout(() => this.port.onmessage({ data: 'flushed' }), 5); } }; w.__node = this; } };
+    w.AudioWorkletNode = class extends Node { constructor(c, n, o) { super(); this.opts = o; this.port = { posted: [], postMessage: m => { this.port.posted.push(m); if (m === 'flush') setTimeout(() => this.port.onmessage({ data: 'flushed' }), 5); } }; w.__node = this; } };
     w.AudioContext = class { constructor() { this.state = 'running'; this.sampleRate = 48000; this.audioWorklet = { addModule: async () => {} }; this.destination = new Node(); }
       createMediaStreamSource() { return new Node(); } createGain() { const g = new Node(); g.gain = {}; return g; } createScriptProcessor() { return new Node(); } close() {} resume() {} };
     Object.defineProperty(w.navigator, 'mediaDevices', { value: { getUserMedia: async c => { w.__gum = c; return { getTracks: () => [{ stop() {} }] }; } } });
@@ -36,7 +36,9 @@ w.__node.port.onmessage({ data: new Float32Array(1600).fill(0.01) }); // spoken 
 wk.onmessage({ data: { type: 'progress', message: 'Скачиваю распознавание иврита: 10 из ≈72 МБ (один раз)…' } });
 assert.match($('#asrst').textContent, /Скачиваю/); assert.match($('#st').textContent, /Скачиваю/); assert.equal($('#asrget').disabled, true);
 wk.onmessage({ data: { type: 'ready', ms: 900, fromNet: true } }); await sleep(10);
-assert.equal(wk.sent[1].type, 'start'); assert.equal(wk.sent[2].type, 'audio', 'early sound goes to the recognizer'); assert.match($('#asrget').textContent, /скачано ✓/);
+assert.equal(wk.sent[1].type, 'start'); assert.equal(wk.sent[2].type, 'audio', 'early sound goes to the recognizer');
+assert.equal(w.__node.opts.processorOptions.raw, true, 'по умолчанию звук без нашего усреднения');
+assert.equal(wk.sent[1].rate, 48000, 'распознавание получает частоту телефона'); assert.equal(wk.sent[2].rate, 48000); assert.match($('#asrget').textContent, /скачано ✓/);
 // partial grows, final becomes a line, partial row goes
 wk.onmessage({ data: { type: 'partial', text: 'אז בוא' } }); assert.equal($('#log .part').textContent, 'אז בוא');
 wk.onmessage({ data: { type: 'partial', text: 'אז בוא נגיד את האמת' } }); assert.equal($('#log .part').textContent, 'אז בוא נגיד את האמת');
@@ -53,6 +55,13 @@ assert.equal($('#go').textContent, 'Стоп'); assert.equal(wk.sent.at(-1).type
 w.__node.port.onmessage({ data: new Float32Array(1600) }); assert.equal(wk.sent.at(-1).type, 'audio');
 $('#go').click(); await sleep(20); wk.onmessage({ data: { type: 'finished' } }); await sleep(20);
 assert.match($('#st').textContent, /Остановлено/); assert.equal(workers.length, 1, 'one worker for all runs');
+// A/B: the old 16 kHz averaging, from Settings, on the next press
+$('#oldds').checked = true; $('#oldds').onchange(); assert.equal(w.localStorage.getItem('asr-oldds'), '1');
+$('#go').click(); await sleep(20);
+assert.equal(w.__node.opts.processorOptions.raw, false, 'старый путь: усреднение в ворклете'); assert.equal(wk.sent.at(-1).type, 'start'); assert.equal(wk.sent.at(-1).rate, 16000);
+w.__node.port.onmessage({ data: new Float32Array(1600) }); assert.equal(wk.sent.at(-1).rate, 16000);
+$('#go').click(); await sleep(20); wk.onmessage({ data: { type: 'finished' } }); await sleep(20);
+$('#oldds').checked = false; $('#oldds').onchange();
 // recognizer error: told under the button and in the journal
 $('#go').click(); await sleep(20); wk.onmessage({ data: { type: 'error', message: 'не скачался encoder.int8.onnx (Load failed)' } }); await sleep(10);
 assert.match($('#st').textContent, /huggingface\.co/); assert.match($('#asrst').textContent, /Не получилось/); assert.equal($('#go').textContent, 'Слушать'); assert.equal($('#errn').textContent, '1');

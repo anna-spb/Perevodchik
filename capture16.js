@@ -1,11 +1,15 @@
-// Microphone -> 16 kHz mono in 100 ms pieces for the on-phone recognizer (AudioWorklet).
+// Microphone -> mono in 100 ms pieces for the on-phone recognizer (AudioWorklet).
+// raw (default): the phone's own rate, untouched; sherpa-onnx resamples to 16 kHz with its windowed-sinc filter.
+// old: our own 16 kHz by averaging 3 samples (weak anti-aliasing), kept only as the A/B switch in Settings.
 class Capture16 extends AudioWorkletProcessor {
-  constructor() {
-    super(); this.step = sampleRate / 16000; this.left = this.step; this.sum = 0; this.buf = new Float32Array(1600); this.i = 0; this.stopping = false;
+  constructor(o) {
+    super(); this.raw = !!(o && o.processorOptions && o.processorOptions.raw); if (this.raw) this.rbuf = new Float32Array(Math.round(sampleRate / 10));
+    this.step = sampleRate / 16000; this.left = this.step; this.sum = 0; this.buf = new Float32Array(1600); this.i = 0; this.stopping = false;
     this.port.onmessage = ({ data }) => {
       if (data !== 'flush') return;
       this.stopping = true;
-      if (this.i) { const tail = this.buf.slice(0, this.i); this.port.postMessage(tail, [tail.buffer]); }
+      const b = this.raw ? this.rbuf : this.buf;
+      if (this.i) { const tail = b.slice(0, this.i); this.port.postMessage(tail, [tail.buffer]); }
       this.port.postMessage('flushed');
     };
   }
@@ -14,6 +18,11 @@ class Capture16 extends AudioWorkletProcessor {
     const ch = inputs[0], x = ch && ch[0]; if (!x) return true;
     for (let f = 0; f < x.length; f++) {
       let s = 0; for (let c = 0; c < ch.length; c++) s += ch[c][f] / ch.length;
+      if (this.raw) {
+        this.rbuf[this.i++] = s;
+        if (this.i === this.rbuf.length) { this.port.postMessage(this.rbuf, [this.rbuf.buffer]); this.rbuf = new Float32Array(this.rbuf.length); this.i = 0; }
+        continue;
+      }
       let rest = 1;
       while (rest > 1e-7) {
         const u = Math.min(rest, this.left); this.sum += s * u; rest -= u; this.left -= u;

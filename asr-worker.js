@@ -13,7 +13,7 @@ const CACHE = 'perevodchik-ivrit-zipformer-v1';
 const send = (type, extra) => postMessage(Object.assign({ type }, extra || {}));
 
 let M = null, recognizer = null, stream = null, creating = null;
-let lastPartial = '', audioSec = 0, busySec = 0, segStart = 0;
+let lastPartial = '', audioSec = 0, busySec = 0, segStart = 0, inRate = 16000, maxSec = 12;
 
 // Free a temporary buffer at once: ArrayBuffer.prototype.transfer(0) releases the old contents right away in JSC,
 // instead of leaving them for the garbage collector of this (mostly idle) worker. Returns the MB freed.
@@ -106,6 +106,7 @@ async function fetchOnly(opts) {
 }
 
 async function create(opts) {
+  maxSec = (opts && opts.maxSec) || 12;
   if (recognizer) return;
   const t0 = Date.now();
   send('progress', { message: 'Загружаю движок распознавания…' });
@@ -164,11 +165,13 @@ function heapStats(u8) {
 }
 
 const textOf = r => String(r && (typeof r === 'string' ? JSON.parse(r).text : r.text) || '').trim();
-function decode(samples) {
+// rate: what the page sends (the phone's own rate, or 16000 on the old path). One stream must keep one rate:
+// sherpa-onnx exits if the rate changes on a stream that has a resampler.
+function decode(samples, rate) {
   const t = performance.now();
-  stream.acceptWaveform(16000, samples);
+  stream.acceptWaveform(rate || inRate, samples);
   for (let i = 0; recognizer.isReady(stream) && i < 400; i++) recognizer.decode(stream);
-  busySec += (performance.now() - t) / 1000; audioSec += samples.length / 16000;
+  busySec += (performance.now() - t) / 1000; audioSec += samples.length / (rate || inRate);
 }
 function endPhrase(reason) {
   const text = textOf(recognizer.getResult(stream));
@@ -184,10 +187,10 @@ onmessage = ({ data: d }) => {
     if (d.type === 'heap') { send('heap', M ? heapStats(M.HEAPU8) : {}); return; }
     if (d.type === 'init') { if (!creating) creating = create(d.opts).catch(e => { creating = null; throw e; }); await creating; return; }
     if (!recognizer) return;
-    if (d.type === 'start') { if (stream) stream.free(); stream = recognizer.createStream(); lastPartial = ''; audioSec = busySec = segStart = 0; n = 0; return; }
+    if (d.type === 'start') { if (stream) stream.free(); stream = recognizer.createStream(); inRate = d.rate || 16000; lastPartial = ''; audioSec = busySec = segStart = 0; n = 0; return; }
     if (d.type === 'audio' && stream) {
-      decode(d.samples);
-      if (recognizer.isEndpoint(stream)) endPhrase('pause');
+      inRate = d.rate || inRate; decode(d.samples, inRate);
+      if (recognizer.isEndpoint(stream)) endPhrase(audioSec - segStart >= maxSec - 0.3 ? 'length' : 'pause'); // rule3 = phrase hit maxSec
       else {
         const p = textOf(recognizer.getResult(stream));
         if (p !== lastPartial) { lastPartial = p; send('partial', { text: p, audioAt: audioSec }); }
@@ -198,7 +201,7 @@ onmessage = ({ data: d }) => {
     if (d.type === 'cut' && stream) { endPhrase('cut'); return; }
     if (d.type === 'finish') {
       if (stream) {
-        decode(new Float32Array(16000 * 0.8));
+        decode(new Float32Array(Math.round(inRate * 0.8)), inRate);
         stream.inputFinished();
         for (let i = 0; recognizer.isReady(stream) && i < 400; i++) recognizer.decode(stream);
         const text = textOf(recognizer.getResult(stream));
