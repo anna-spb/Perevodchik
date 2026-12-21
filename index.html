@@ -78,7 +78,7 @@ details{font-size:15px}
 <script>
 {
 // Hebrew speech recognition on the phone itself (asr-worker.js). Nothing is sent anywhere.
-const VER = '21 дек, 09:46';
+const VER = '21 дек, 09:49';
 const $ = s => document.querySelector(s);
 $('#ver').textContent = VER;
 // После падения вкладки Safari может открыть старую копию страницы. Сверяю с version.txt на сайте и, если версия новее,
@@ -217,7 +217,7 @@ function onAsr(d) {
   if (d.type === 'heap') { jnote('Память распознавания на пике перевода', (d.heapMB || '?') + ' МБ wasm, записано ≈' + (d.usedMB ?? '?') + ' МБ'); return; }
   if (d.type === 'partial') { partial = d.text || ''; showPartial(); return; }
   if (d.type === 'final') { partial = ''; showPartial(); phrases++; addLine(d.text); showCnt(); return; }
-  if (d.type === 'speed') { rtf = d.rtf; showCnt(); return; }
+  if (d.type === 'speed') { rtf = d.rtf; if (d.audioSec != null) doneSec = d.audioSec; showCnt(); return; }
   if (d.type === 'finished') { const f = finishedCb; finishedCb = null; f && f(); }
 }
 
@@ -229,9 +229,17 @@ function downsample16(f, from) {
   for (let i = 0; i < len; i++) { const a = Math.floor(i * ratio), b = Math.min(f.length, Math.floor((i + 1) * ratio)); let s = 0; for (let j = a; j < b; j++) s += f[j]; out[i] = s / Math.max(1, b - a); }
   return out;
 }
+// Учёт звука для журнала: сколько записал микрофон за реальное время (пропуски звука) и насколько распознавание отстаёт.
+let capSamples = 0, sentSamples = 0, doneSec = 0, soundTimer = null;
+function soundReport() {
+  if (!startedAt) return;
+  const wall = (Date.now() - startedAt) / 1000, cap = capSamples / 16000, lag = sentSamples / 16000 - doneSec;
+  jnote('Звук', 'за ' + wall.toFixed(0) + ' с микрофон дал ' + cap.toFixed(1) + ' с звука' + (wall - cap > 1 ? ' (не хватает ' + (wall - cap).toFixed(1) + ' с — пропуски)' : '') + '; распознавание отстаёт на ' + Math.max(0, lag).toFixed(1) + ' с, тратит ' + Math.round(rtf * 100) + '% времени речи' + (mt && mt.queued ? '; ждут перевода ' + mt.queued : ''));
+}
 function onPcm(f) {
   lvl.style.width = Math.min(100, rms(f) * 400) + '%';
-  if (asrLive) { asr.postMessage({ type: 'audio', samples: f }, [f.buffer]); return; }
+  capSamples += f.length;
+  if (asrLive) { sentSamples += f.length; asr.postMessage({ type: 'audio', samples: f }, [f.buffer]); return; }
   preBuf.push(f); preLen += f.length; // said before the recognizer was ready: keep the last 20 s
   while (preLen > 16000 * 20) preLen -= preBuf.shift().length;
 }
@@ -268,13 +276,14 @@ async function start() {
     proc.onaudioprocess = ev => onPcm(downsample16(new Float32Array(ev.inputBuffer.getChannelData(0)), ctx.sampleRate));
     src.connect(proc); proc.connect(mute);
   }
-  startedAt = Date.now(); jnote('Микрофон пишет');
+  startedAt = Date.now(); jnote('Микрофон пишет', 'частота звука ' + ctx.sampleRate + ' Гц → 16 кГц');
+  capSamples = sentSamples = 0; doneSec = 0; clearInterval(soundTimer); soundTimer = setInterval(soundReport, 15000);
   if (!asrReady) say(ls.get('st-asr-ok') === '1' ? 'Запускаю распознавание иврита… Микрофон уже пишет.' : 'Первый запуск: скачиваю распознавание иврита (≈72 МБ, один раз). Микрофон уже пишет.');
   if (mt && mt.loading) { say('Жду, пока загрузится перевод… Микрофон уже пишет.'); await mt.loading; if (!on) return; } // не грузить оба движка сразу: пик памяти
   try { await asrWarm(); } catch (_) { return; } // asrFail has told what went wrong
   if (!on) return;
   asr.postMessage({ type: 'start' }); asrLive = true;
-  for (const f of preBuf) asr.postMessage({ type: 'audio', samples: f }, [f.buffer]);
+  for (const f of preBuf) { sentSamples += f.length; asr.postMessage({ type: 'audio', samples: f }, [f.buffer]); }
   preBuf = []; preLen = 0;
   jstep('Слушаю', 'распознавание и ' + (mt && mt.state === 'ready' ? 'перевод работают' : 'без перевода'));
   say('Слушаю. Иврит появляется строкой по ходу речи' + (mt && mt.state === 'ready' ? ', под ним перевод.' : '.'));
@@ -287,7 +296,7 @@ function stop() {
     stopMic(); preBuf = []; preLen = 0;
     if (asrLive && asr) { asrLive = false; await new Promise(r => { finishedCb = r; asr.postMessage({ type: 'finish' }); setTimeout(r, 6000); }); }
     asrLive = false; partial = ''; showPartial();
-    jnote('Остановлено');
+    soundReport(); clearInterval(soundTimer); soundTimer = null; jnote('Остановлено');
     if (startedAt) { const min = Math.round((Date.now() - startedAt) / 60000); if (st.className !== 'bad') say('Остановлено. Слушала ' + min + ' мин.'); startedAt = 0; }
   })().finally(() => { stopping = null; });
   return stopping;
