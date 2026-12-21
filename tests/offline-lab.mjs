@@ -146,7 +146,7 @@ async function openPage(store) {
 
 // 6. offline-nostore-sw.js: ответ самой страницы получает Cache-Control: no-store, всё остальное уходит в sw.js приложения как было.
 {
-  const listeners = { fetch: [], install: [], activate: [] };
+  const listeners = { fetch: [], install: [], activate: [], message: [] };
   const fetched = [];
   const self = { addEventListener: (t, f) => listeners[t].push(f), skipWaiting: () => {}, clients: { claim: async () => {} }, location: new URL('https://anna-spb.github.io/Perevodchik/offline-nostore-sw.js') };
   const ctx = { self, location: self.location, URL, Headers, Response, Promise, Date,
@@ -176,7 +176,10 @@ async function openPage(store) {
   assert.ok(left.every(l => /labPause|labSleep|labAfterPause|labFree|labPieces|\[perevodchik pause\]|^\s*(\/\/|\}|\{|if|try|let|const|while|for|catch|msg|Atomics|return|n\+\+)/.test(l) || l.trim() === ''), 'добавлено только про паузу: ' + left.join(' / '));
   const outA = fs.readFileSync(new URL('../vendor/wllama-4.1.0/index-read-2315.js', import.meta.url), 'utf8').split('\n').filter(l => !l.startsWith('var LLAMA_CPP_WORKER_CODE'));
   const outB = fs.readFileSync(new URL('../vendor/wllama-4.1.0/index-read-pause.js', import.meta.url), 'utf8').split('\n').filter(l => !l.startsWith('var LLAMA_CPP_WORKER_CODE')).slice(1);
-  assert.deepEqual(outB, outA, 'вне кода воркера копии одинаковы');
+  // вне кода воркера: всё старое на месте и по порядку; добавлены только замер памяти (lab.heap) и экспорт проверок Safari
+  const extra = []; let i = 0; for (const l of outB) { if (i < outA.length && l === outA[i]) i++; else extra.push(l); }
+  assert.equal(i, outA.length, 'вне кода воркера старые строки на месте');
+  assert.ok(extra.every(l => /perevodchik|labHeap|lab\.heap|^\s*isSupport(JSPI|MultiThread),$|return __async\(this, null, function\* \(\) \{|return JSON\.parse\(result\);|^\s*\}\);?$|^\s*\}$/.test(l)), 'добавлено вне воркера только про замер и проверки: ' + extra.join(' / '));
   // запуск в Node: середина файла — без паузы; кусок, дошедший до конца файла, — пауза 3 с один раз
   const code = g('index-read-pause.js');
   const body = code.slice(code.indexOf('const labPauseDone = {};'), code.indexOf('// Called from EM_JS stub in cpp/wllama-patch.cpp. Without async read'));
