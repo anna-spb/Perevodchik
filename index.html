@@ -78,7 +78,7 @@ details{font-size:15px}
 <script>
 {
 // Hebrew speech recognition on the phone itself (asr-worker.js). Nothing is sent anywhere.
-const VER = '21 дек, 09:40';
+const VER = '21 дек, 09:46';
 const $ = s => document.querySelector(s);
 $('#ver').textContent = VER;
 // После падения вкладки Safari может открыть старую копию страницы. Сверяю с version.txt на сайте и, если версия новее,
@@ -120,7 +120,7 @@ showErrLog();
 
 /* ---------- lines ---------- */
 let lines = []; try { lines = JSON.parse(ls.get('st-lines') || '[]'); } catch (_) {}
-const persist = () => ls.set('st-lines', JSON.stringify(lines.slice(-800).map(({ el, wait, ...x }) => x)));
+const persist = () => ls.set('st-lines', JSON.stringify(lines.slice(-800).map(({ el, wait, more, ...x }) => x)));
 const hhmm = t => new Date(t).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
 let partial = '', partEl = null;
 function lineEl(text, t, cls, x) {
@@ -129,7 +129,7 @@ function lineEl(text, t, cls, x) {
   else { // перевод есть или ждём его: русский крупно, иврит мелко над ним
     d.dir = 'ltr';
     const h = document.createElement('span'); h.className = 'he'; h.dir = 'rtl'; h.textContent = text; d.append(h);
-    const r = document.createElement('span'); r.className = 'ru' + (x.ru ? '' : ' wait'); r.textContent = x.ru || (x.err ? 'перевод не удался' : 'перевожу…'); d.append(r);
+    const r = document.createElement('span'); r.className = 'ru' + (x.ru ? '' : ' wait'); r.textContent = (x.ru || (x.err ? 'перевод не удался' : 'перевожу…')) + (x.more ? ' …' : ''); d.append(r);
   }
   if (t) { const s = document.createElement('span'); s.className = 'tm'; s.dir = 'ltr'; s.textContent = hhmm(t) + (x && x.ms ? ' · ⏱ перевод ' + (x.ms / 1000).toFixed(1) + ' с' + (x.waitMs > 500 ? ', очередь ' + (x.waitMs / 1000).toFixed(1) + ' с' : '') : ''); d.append(s); }
   return d;
@@ -157,7 +157,7 @@ function addLine(text) {
   x.el = lineEl(text, x.t, '', x);
   if (partEl) logEl.insertBefore(x.el, partEl); else logEl.append(x.el);
   if (atBottom) logEl.scrollTop = logEl.scrollHeight;
-  if (willTranslate) { showCnt(); mt.translate(text).then(r => { delete x.wait; if (r && r.ru) { x.ru = r.ru; x.ms = r.ms; x.waitMs = r.waitMs; } else if (r) x.err = 1; persist(); redrawLine(x); showCnt(); }); }
+  if (willTranslate) { showCnt(); mt.translate(text, (soFar, k, n) => { x.ru = soFar; x.more = k + ' из ' + n; redrawLine(x); }).then(r => { delete x.wait; delete x.more; if (r && r.ru) { x.ru = r.ru; x.ms = r.ms; x.waitMs = r.waitMs; } else if (r) x.err = 1; persist(); redrawLine(x); showCnt(); }); }
 }
 function redrawLine(x) { const atBottom = nearBottom(); const el = lineEl(x.he, x.t, '', x); if (x.el && x.el.parentNode) x.el.replaceWith(el); x.el = el; if (atBottom) logEl.scrollTop = logEl.scrollHeight; }
 draw();
@@ -188,7 +188,7 @@ function asrWarm(quiet) { // loads the recognizer once; resolves when it can tak
   try { asr = new Worker('asr-worker.js'); } catch (e) { setTimeout(() => asrFail('браузер не запустил фоновый поток: ' + (e && e.message || e)), 0); return p; }
   asr.onmessage = ({ data }) => onAsr(data);
   asr.onerror = e => asrFail('движок упал' + (e && e.message ? ': ' + e.message : ''));
-  asr.postMessage({ type: 'init', opts: { pause: +$('#pause').value || 0.6 } });
+  asr.postMessage({ type: 'init', opts: { pause: +$('#pause').value || 0.6, maxSec: 6 } }); // фраза не длиннее 6 с: короче строка — раньше перевод
   return p;
 }
 function asrFail(msg) {

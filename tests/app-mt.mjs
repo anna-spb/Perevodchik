@@ -56,7 +56,7 @@ const model = () => new File([new Uint8Array(1000)], 'Hy-MT3-1.8B-Q4_K_M.gguf');
 
 // 1. Длинные строки режутся по 25 слов
 assert.deepEqual(splitWords('a b c', 2), ['a b', 'c']);
-assert.equal(splitWords(Array(60).fill('מילה').join(' ')).length, 3);
+assert.equal(splitWords(Array(60).fill('מילה').join(' ')).length, 5, 'по 12 слов');
 
 // 2. Выбранный файл: сохраняется в телефоне, грузится как кнопка «с паузой перед стартом», переводит по очереди
 {
@@ -74,10 +74,11 @@ assert.equal(splitWords(Array(60).fill('מילה').join(' ')).length, 3);
   for (const s of ['Модель сохранена в телефоне', 'Память перевода | 1344 МБ wasm, записано ≈1290 МБ', 'Загружаю движок wllama 4.1.0', 'Гружу модель в движок', 'Файл дочитан, жду 3 с', 'Пауза окончена | 3.0 с, Atomics.wait; движок создаёт контекст', 'Модель загружена'])
     assert.ok(text.includes(s), 'в журнале нет: ' + s);
   // две строки подряд: вторая ждёт первую; длинная — кусками
-  const p1 = mt.translate('שלום לכולם'), p2 = mt.translate(Array(30).fill('מילה').join(' '));
+  const parts = []; const p1 = mt.translate('שלום לכולם'), p2 = mt.translate(Array(30).fill('מילה').join(' '), (soFar, k, n) => parts.push([soFar, k, n]));
   assert.equal(mt.queued, 2);
   const [r1, r2] = await Promise.all([p1, p2]);
-  assert.equal(r1.ru, 'RU(2)'); assert.equal(r2.ru, 'RU(25) RU(5)'); assert.ok(r1.ms >= 0 && r2.waitMs >= 0);
+  assert.equal(r1.ru, 'RU(2)'); assert.equal(r2.ru, 'RU(12) RU(12) RU(6)');
+  assert.deepEqual(parts, [['RU(12)', 1, 3], ['RU(12) RU(12)', 2, 3]], 'русский по мере готовности'); assert.ok(r1.ms >= 0 && r2.waitMs >= 0);
   assert.equal(eng.seen.prompts[0], 'Translate the following text into Russian.\n\nשלום לכולם');
   assert.equal(mt.queued, 0);
   assert.match(mt.journal.text(), /Строка 1 \| [\d.]+ с перевод, [\d.]+ с ждала очереди \| RU\(2\)/);
@@ -196,6 +197,10 @@ assert.equal(splitWords(Array(60).fill('מילה').join(' ')).length, 3);
   assert.equal(row.querySelector('.ru').textContent, 'RU(2)'); assert.equal(row.querySelector('.he').textContent, 'שלום לכולם');
   assert.match(row.querySelector('.tm').textContent, /⏱ перевод \d+\.\d с/);
   assert.equal(JSON.parse(w.localStorage.getItem('st-lines'))[0].ru, 'RU(2)', 'перевод сохранён');
+  w.__t.onAsr({ type: 'final', text: Array(20).fill('מילה').join(' ') }); await sleep(30);
+  const long = [...w.document.querySelectorAll('#log .e')].at(-1).querySelector('.ru').textContent;
+  assert.equal(long, 'RU(12) RU(8)', 'длинная строка: два куска, в конце без «…»');
+  assert.ok(!('more' in JSON.parse(w.localStorage.getItem('st-lines')).at(-1)));
   // «Копировать» несёт и перевод
   let copied = ''; Object.defineProperty(w.navigator, 'clipboard', { value: { writeText: async (t) => { copied = t; } }, configurable: true });
   $('#copy').click(); await sleep(5); assert.match(copied, /שלום לכולם\n\s+RU\(2\)/);

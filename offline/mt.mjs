@@ -8,7 +8,7 @@ import { hyPrompt, cleanOut } from './prompts.mjs';
 export const PARAMS = { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 1 };
 export const ENGINE = 'index-read-pause.js';
 export const MAX_TRIES = 3; // столько обрывов загрузки подряд — дальше только по кнопке
-export const MAX_WORDS = 25; // длинную строку переводим кусками: контекст модели 256 токенов
+export const MAX_WORDS = 12; // длинную строку переводим кусками по ≤12 слов и показываем по мере готовности
 export const RUN_LOAD = 'Загрузка перевода', RUN_WORK = 'Перевод', RUN_ASR = 'Запуск распознавания';
 const K = { log: 'mt.journal.v1', run: 'mt.run.v1', tries: 'mt.tries', stored: 'mt.stored', ver: 'mt.ver' };
 const FRESH_MS = 2 * 60 * 1000; // падение «только что»: открытие меньше чем через 2 мин
@@ -185,7 +185,8 @@ export function createMt(ver, ui, env = {}) {
   }
 
   // Перевод строки: по очереди, по одной; ждёт загрузку, если она идёт. null — перевода нет.
-  function translate(he) {
+  // onPart(русский_пока, кусок, всего_кусков) — после каждого куска длинной строки, чтобы показывать по мере готовности
+  function translate(he, onPart) {
     const id = ++lineNo, t0 = performance.now(); queued++;
     const p = chain.then(async () => {
       if (loading) await loading;
@@ -193,9 +194,11 @@ export function createMt(ver, ui, env = {}) {
       const wait = performance.now() - t0;
       J.step('Перевожу строку ' + id, he);
       const t1 = performance.now(); const outs = [];
-      for (const part of splitWords(he)) {
-        const r = await wll.createChatCompletion({ messages: [{ role: 'user', content: hyPrompt(part) }], max_tokens: 128, temperature: 0 });
+      const parts = splitWords(he);
+      for (let k = 0; k < parts.length; k++) {
+        const r = await wll.createChatCompletion({ messages: [{ role: 'user', content: hyPrompt(parts[k]) }], max_tokens: 128, temperature: 0 });
         outs.push(cleanOut(r && r.choices && r.choices[0] && r.choices[0].message && r.choices[0].message.content || ''));
+        if (onPart && k < parts.length - 1) { try { onPart(outs.join(' ').trim(), k + 1, parts.length); } catch {} }
       }
       const ms = performance.now() - t1, ru = outs.join(' ').trim();
       J.note('Строка ' + id, (ms / 1000).toFixed(1) + ' с перевод, ' + (wait / 1000).toFixed(1) + ' с ждала очереди | ' + ru);

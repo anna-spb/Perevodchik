@@ -31,7 +31,7 @@ assert.equal(w.getComputedStyle(w.document.documentElement).getPropertyValue('--
 assert.equal(workers.length, 0, 'no download before first use');
 // listen
 $('#go').click(); await sleep(20);
-const wk = workers[0]; assert.equal(wk.sent[0].type, 'init'); assert.equal(wk.sent[0].opts.pause, 0.6); assert.equal(w.__gum.audio.echoCancellation, false);
+const wk = workers[0]; assert.equal(wk.sent[0].type, 'init'); assert.equal(wk.sent[0].opts.pause, 0.6); assert.equal(wk.sent[0].opts.maxSec, 6, 'фраза не длиннее 6 с'); assert.equal(w.__gum.audio.echoCancellation, false);
 w.__node.port.onmessage({ data: new Float32Array(1600).fill(0.01) }); // spoken before ready
 wk.onmessage({ data: { type: 'progress', message: 'Скачиваю распознавание иврита: 10 из ≈72 МБ (один раз)…' } });
 assert.match($('#asrst').textContent, /Скачиваю/); assert.match($('#st').textContent, /Скачиваю/); assert.equal($('#asrget').disabled, true);
