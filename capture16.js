@@ -3,7 +3,7 @@
 // old: our own 16 kHz by averaging 3 samples (weak anti-aliasing), kept only as the A/B switch in Settings.
 class Capture16 extends AudioWorkletProcessor {
   constructor(o) {
-    super(); this.raw = !!(o && o.processorOptions && o.processorOptions.raw); if (this.raw) this.rbuf = new Float32Array(Math.round(sampleRate / 10));
+    super(); this.raw = !!(o && o.processorOptions && o.processorOptions.raw); this.rlen = Math.round(sampleRate / 10); if (this.raw) this.rbuf = new Float32Array(this.rlen);
     this.step = sampleRate / 16000; this.left = this.step; this.sum = 0; this.buf = new Float32Array(1600); this.i = 0; this.stopping = false;
     this.port.onmessage = ({ data }) => {
       if (data !== 'flush') return;
@@ -20,7 +20,7 @@ class Capture16 extends AudioWorkletProcessor {
       let s = 0; for (let c = 0; c < ch.length; c++) s += ch[c][f] / ch.length;
       if (this.raw) {
         this.rbuf[this.i++] = s;
-        if (this.i === this.rbuf.length) { this.port.postMessage(this.rbuf, [this.rbuf.buffer]); this.rbuf = new Float32Array(this.rbuf.length); this.i = 0; }
+        if (this.i === this.rlen) { this.port.postMessage(this.rbuf, [this.rbuf.buffer]); this.rbuf = new Float32Array(this.rlen); this.i = 0; } // after the transfer rbuf is detached (length 0): size from rlen
         continue;
       }
       let rest = 1;

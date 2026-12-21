@@ -3,7 +3,7 @@ import vm from 'node:vm'; import fs from 'node:fs'; import assert from 'node:ass
 const code = fs.readFileSync(new URL('../capture16.js', import.meta.url), 'utf8');
 function make(raw, rate = 48000) {
   const ctx = { sampleRate: rate, Float32Array, Math, registerProcessor: (n, C) => { ctx.C = C; } };
-  ctx.AudioWorkletProcessor = class { constructor() { this.port = { posted: [], postMessage(m) { this.posted.push(m); } }; } };
+  ctx.AudioWorkletProcessor = class { constructor() { this.port = { posted: [], postMessage(m, tr) { this.posted.push(tr ? structuredClone(m, { transfer: tr }) : m); } }; } /* transfer detaches the buffer, as in Safari */ };
   vm.createContext(ctx); vm.runInContext(code, ctx);
   return new ctx.C({ processorOptions: { raw } });
 }
