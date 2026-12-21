@@ -9,7 +9,7 @@ export const PARAMS = { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, 
 export const ENGINE = 'index-read-pause.js';
 export const MAX_TRIES = 3; // столько обрывов загрузки подряд — дальше только по кнопке
 export const MAX_WORDS = 25; // длинную строку переводим кусками: контекст модели 256 токенов
-const RUN_LOAD = 'Загрузка перевода', RUN_WORK = 'Перевод';
+export const RUN_LOAD = 'Загрузка перевода', RUN_WORK = 'Перевод', RUN_ASR = 'Скачивание распознавания';
 const K = { log: 'mt.journal.v1', run: 'mt.run.v1', tries: 'mt.tries', stored: 'mt.stored' };
 const DB = 'perevodchik-mt', STORE = 'f', KEY = 'gguf';
 
@@ -38,7 +38,8 @@ export function splitWords(text, max = MAX_WORDS) {
   return out;
 }
 
-// ui: { status(text, kind), err(step, msg), extra() → текст для журнала (журнал ошибок приложения) }
+// ui: { status(text, kind), err(step, msg), extra() → текст для журнала (журнал ошибок приложения),
+//       beforeLoad() → промис: приложение докачивает распознавание иврита ДО того, как перевод займёт 1,3 ГБ }
 // env: { storage, idb, importEngine(url), now, setTimeout } — подменяется в тестах
 export function createMt(ver, ui, env = {}) {
   const ls = env.storage || globalThis.localStorage;
@@ -122,6 +123,10 @@ export function createMt(ver, ui, env = {}) {
         if (!s) { state = 'none'; set(K.stored, ''); status('', ''); return false; }
         src = s.file instanceof File ? s.file : new File([s.file], s.name || 'model.gguf'); source = 'память телефона';
       }
+      if (ui.beforeLoad) {
+        try { await ui.beforeLoad(); }
+        catch (e) { J.error('Распознавание не скачалось до перевода', String(e && e.message || e) + '; перевод всё равно гружу'); }
+      }
       try {
         const sec = await load(src, source);
         state = 'ready'; status('Перевод готов ✓ (загрузка ' + Math.round(sec) + ' с). Работает без сети.', 'ok');
@@ -145,10 +150,17 @@ export function createMt(ver, ui, env = {}) {
     if (c) {
       J.acknowledge();
       if (c.candidate === RUN_LOAD) { tries++; set(K.tries, String(tries)); }
-      try { ui.err('Перевод', 'вкладка оборвалась на шаге «' + c.stage + '»' + (c.candidate === RUN_WORK ? ' (во время перевода)' : ' (при загрузке, ' + tries + '-й раз подряд)')); } catch {}
+      const where = c.candidate === RUN_LOAD ? ' (при загрузке перевода, ' + tries + '-й раз подряд)' : c.candidate === RUN_WORK ? ' (перевод был загружен)' : ' (при скачивании распознавания)';
+      try { ui.err('Перевод', 'вкладка оборвалась на шаге «' + c.stage + '»' + where); } catch {}
     }
     J.note('Приложение открыто', 'версия ' + ver);
     const s = await stored();
+    // упало, когда перевод уже был в памяти (распознавание, «Слушать», перевод строки): сама не гружу, иначе упадёт по кругу
+    if (s && c && c.candidate === RUN_WORK) {
+      state = 'failed'; J.note('Перевод сама не гружу', 'прошлый раз упало на шаге «' + c.stage + '», когда перевод уже был загружен');
+      status('Прошлый раз приложение упало на шаге «' + c.stage + '». Перевод сама не гружу: нажми «Загрузить перевод».', 'bad');
+      return false;
+    }
     if (!s) { state = 'none'; if (c && c.candidate === RUN_LOAD) status('Загрузка перевода оборвалась. Выбери файл модели ещё раз.', 'bad'); return false; }
     if (tries >= MAX_TRIES) { state = 'failed'; status('Загрузка перевода обрывалась ' + tries + ' раза подряд. Нажми «Загрузить перевод», чтобы попробовать ещё.', 'bad'); return false; }
     if (c && c.candidate === RUN_LOAD) J.note('Повторяю загрузку сама', 'попытка ' + (tries + 1) + ' из ' + MAX_TRIES);
@@ -208,5 +220,8 @@ export function createMt(ver, ui, env = {}) {
     boot, start, translate, share, forget, onHide, stored,
     get state() { return state; }, get loading() { return loading; }, get queued() { return queued; },
     hasStored: () => !!get(K.stored), journal: J,
+    // шаги распознавания и микрофона пишутся в тот же журнал, до начала шага: обрыв на них тоже виден
+    step: (a, b) => J.step(a, b), note: (a, b) => J.note(a, b), error: (a, b) => J.error(a, b),
+    runAsr: () => J.startRun(RUN_ASR, { version: ver }), finishAsr: (r) => J.finish(r),
   };
 }

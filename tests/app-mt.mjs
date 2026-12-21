@@ -107,6 +107,21 @@ assert.equal(splitWords(Array(60).fill('מילה').join(' ')).length, 3);
   assert.equal(store.getItem('mt.tries'), '0'); mt.onHide(false);
 }
 
+// 3б. Упало, когда перевод уже был в памяти (на распознавании или «Слушать»): при следующем открытии перевод сама не грузит
+{
+  const store = new MemStore(), idb = fakeIdb();
+  const a = createMt('v', ui, { storage: store, idb, importEngine: fakeEngine().importEngine });
+  await a.start(model()); a.step('Нажала «Слушать»: включаю микрофон'); // «вкладка умерла»
+  statusLog.length = 0;
+  const eng2 = fakeEngine(); const b = createMt('v', ui, { storage: store, idb, importEngine: eng2.importEngine });
+  assert.equal(await b.boot(), false); assert.equal(b.state, 'failed'); assert.equal(eng2.seen.urls.length, 0, 'движок не грузился');
+  assert.match(statusLog.at(-1)[0], /упало на шаге «Нажала «Слушать»: включаю микрофон»\. Перевод сама не гружу: нажми «Загрузить перевод»/);
+  assert.match(b.journal.text(), /Перевод сама не гружу/);
+  assert.equal(await b.start(null), true, 'по кнопке грузится');
+  // журнал прогона пережил «краш»
+  assert.match(b.journal.text(), /Нажала «Слушать»/);
+}
+
 // 4. Ошибка загрузки (не обрыв): видно сообщение, перевода нет, строки не ждут вечно
 {
   statusLog.length = 0;
@@ -120,19 +135,33 @@ assert.equal(splitWords(Array(60).fill('מילה').join(' ')).length, 3);
 {
   const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   const errs = []; const vc = new VirtualConsole(); vc.on('jsdomError', (e) => errs.push(String(e.stack || e)));
-  const workers = []; const eng = fakeEngine();
+  const workers = []; const order = []; const eng = fakeEngine(); const cached = new Set();
+  const loggedEngine = async (u) => { order.push('перевод: движок'); return eng.importEngine(u); };
   const dom = new JSDOM(html, { url: 'https://anna-spb.github.io/Perevodchik/', runScripts: 'dangerously', pretendToBeVisual: true, virtualConsole: vc,
     beforeParse(w) {
-      w.Worker = class { constructor() { this.sent = []; workers.push(this); } postMessage(m) { this.sent.push(m); } terminate() {} };
-      w.__mtImport = async () => ({ createMt: (ver, u) => createMt(ver, u, { storage: w.localStorage, idb: fakeIdb(), importEngine: eng.importEngine }) });
+      w.caches = { open: async () => ({ match: async (k) => cached.has(k) ? { headers: { get: () => '100' } } : undefined }) };
+      w.Worker = class { constructor() { this.sent = []; workers.push(this); }
+        postMessage(m) { this.sent.push(m);
+          if (m.type === 'fetch') { order.push('распознавание: скачивание'); setTimeout(() => { this.onmessage({ data: { type: 'progress', message: 'Скачиваю распознавание иврита: 10 из ≈72 МБ (один раз)…' } });
+            for (const f of ['tokens.txt', 'decoder.int8.onnx', 'joiner.int8.onnx', 'encoder.int8.onnx']) { cached.add('https://model.local/' + f); this.onmessage({ data: { type: 'stored', file: f, bytes: 5e6, how: 'потоком' } }); }
+            order.push('распознавание: скачано'); this.onmessage({ data: { type: 'fetched' } }); }, 5); }
+          if (m.type === 'init') order.push('распознавание: запуск из телефона');
+        }
+        terminate() { this.dead = 1; } };
+      w.__mtImport = async () => ({ createMt: (ver, u) => createMt(ver, u, { storage: w.localStorage, idb: fakeIdb(), importEngine: loggedEngine }) });
     } });
   const w = dom.window, $ = (s) => w.document.querySelector(s);
   globalThis.document = w.document;
   await sleep(30);
   assert.equal($('#mtload').style.display, 'none'); assert.notEqual($('#mtpick').style.display, 'none');
   Object.defineProperty($('#mtfile'), 'files', { value: [model()], configurable: true });
-  $('#mtfile').dispatchEvent(new w.Event('change')); await sleep(60);
+  $('#mtfile').dispatchEvent(new w.Event('change')); await sleep(80);
   assert.match($('#mtst').textContent, /Перевод готов ✓/); assert.equal($('#mtpick').style.display, 'none');
+  assert.deepEqual(order, ['распознавание: скачивание', 'распознавание: скачано', 'перевод: движок', 'распознавание: запуск из телефона'], 'порядок: скачать распознавание, потом перевод, потом запустить распознавание из телефона');
+  assert.ok(workers[0].dead, 'воркер скачивания закрыт до перевода');
+  const jt = w.__t.mt.journal.text();
+  for (const x of ['Скачиваю распознавание иврита до перевода', 'Распознавание: сохранён encoder.int8.onnx', 'Распознавание скачано и сохранено', 'Модель загружена', 'Загружаю распознавание иврита в воркер']) assert.ok(jt.includes(x), 'в журнале нет: ' + x);
+  workers[1].onmessage({ data: { type: 'ready', ms: 900 } }); assert.ok(w.__t.mt.journal.text().includes('Распознавание готово'));
   // распознавание: одна строка
   w.__t.onAsr({ type: 'final', text: 'שלום לכולם' });
   assert.match($('#log .e').textContent, /перевожу…/);

@@ -55,6 +55,49 @@ async function fileBytes(cache, name, bases, done, total) {
   throw new Error('не скачался ' + name + ' (' + (lastErr && lastErr.message || lastErr) + ')');
 }
 
+// Download only, no engine: the app gets the model into the phone's cache BEFORE the translator takes 1.3 GB,
+// so a download never runs on top of it. Each file goes from the network straight into the cache as a stream
+// (no whole copy in this worker); a file that came short is deleted. Without streams it falls back to fileBytes.
+async function fetchOnly(opts) {
+  const cache = self.caches ? await self.caches.open(CACHE).catch(() => null) : null;
+  if (!cache) throw new Error('кэш недоступен, модель не сохранить');
+  const bases = (opts && opts.bases) || DEFAULT_BASES, files = (opts && opts.files) || FILES, TOTAL = 72.3e6;
+  let done = 0, fetched = 0;
+  for (const name of files) {
+    const key = 'https://model.local/' + name;
+    const hit = await cache.match(key).catch(() => null);
+    if (hit && +hit.headers.get('x-len')) { done += +hit.headers.get('x-len'); continue; }
+    send('progress', { message: 'Скачиваю распознавание иврита: ' + Math.round(done / 1e6) + ' из ≈' + Math.round(TOTAL / 1e6) + ' МБ (один раз)…', file: name });
+    let ok = false, lastErr = null;
+    for (const base of bases) {
+      try {
+        const r = await fetch(base + name, { credentials: 'omit', mode: 'cors' });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const len = +r.headers.get('content-length') || 0;
+        if (len && r.body && r.body.pipeThrough && typeof TransformStream !== 'undefined') {
+          let got = 0, shown = 0; const at = done;
+          const count = new TransformStream({ transform(chunk, ctl) {
+            got += chunk.length;
+            if (got - shown > 2e6) { shown = got; send('progress', { message: 'Скачиваю распознавание иврита: ' + Math.round((at + got) / 1e6) + ' из ≈' + Math.round(TOTAL / 1e6) + ' МБ (один раз)…' }); }
+            ctl.enqueue(chunk);
+          } });
+          try {
+            await cache.put(key, new Response(r.body.pipeThrough(count), { headers: { 'x-len': String(len), 'content-type': 'application/octet-stream' } }));
+          } catch (e) { await cache.delete(key).catch(() => {}); throw e; }
+          if (got !== len) { await cache.delete(key).catch(() => {}); throw new Error('файл пришёл не целиком'); }
+          done += len; send('stored', { file: name, bytes: len, how: 'потоком' });
+        } else {
+          const { bytes } = await fileBytes(cache, name, [base], done, TOTAL);
+          done += bytes.length; send('stored', { file: name, bytes: bytes.length, how: 'целиком' });
+        }
+        ok = true; fetched++; break;
+      } catch (e) { lastErr = e; }
+    }
+    if (!ok) throw new Error('не скачался ' + name + ' (' + (lastErr && lastErr.message || lastErr) + ')');
+  }
+  send('fetched', { fetched });
+}
+
 async function create(opts) {
   if (recognizer) return;
   const t0 = Date.now();
@@ -110,6 +153,7 @@ function endPhrase(reason) {
 let chain = Promise.resolve(), n = 0;
 onmessage = ({ data: d }) => {
   chain = chain.then(async () => {
+    if (d.type === 'fetch') { await fetchOnly(d.opts); return; }
     if (d.type === 'init') { if (!creating) creating = create(d.opts).catch(e => { creating = null; throw e; }); await creating; return; }
     if (!recognizer) return;
     if (d.type === 'start') { if (stream) stream.free(); stream = recognizer.createStream(); lastPartial = ''; audioSec = busySec = segStart = 0; n = 0; return; }

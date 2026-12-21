@@ -77,13 +77,14 @@ details{font-size:15px}
 <script>
 {
 // Hebrew speech recognition on the phone itself (asr-worker.js). Nothing is sent anywhere.
-const VER = '21 дек, 09:30';
+const VER = '21 дек, 08:58';
 const $ = s => document.querySelector(s);
 $('#ver').textContent = VER;
 const ls = { get: k => { try { return localStorage.getItem(k); } catch (_) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (_) {} } };
 const logEl = $('#log'), st = $('#st'), go = $('#go'), lvl = $('#lvl i');
 const say = (t, bad) => { st.textContent = t; st.className = bad ? 'bad' : ''; };
 let mt = null; // перевод на телефоне, см. ниже
+const jstep = (a, b) => { try { mt && mt.step(a, b); } catch (_) {} }, jnote = (a, b) => { try { mt && mt.note(a, b); } catch (_) {} };
 
 /* ---------- font size, settings ---------- */
 let fs = +ls.get('gm-fs') || 28;
@@ -152,7 +153,7 @@ draw();
 /* ---------- recognizer ---------- */
 const ASR_BTN = 'Скачать распознавание заранее (≈72 МБ, лучше по Wi-Fi)';
 let asr = null, asrReady = false, asrLive = false, asrInit = null, asrLastMsg = 0, asrStep = '';
-let finishedCb = null, rtf = 0, phrases = 0;
+let finishedCb = null, rtf = 0, phrases = 0, asrKind = '';
 // progress and errors also show right under the download button, since the status line may be off screen
 function asrShow(msg, kind) {
   const b = $('#asrget'), s = $('#asrst');
@@ -171,6 +172,7 @@ function asrWarm(quiet) { // loads the recognizer once; resolves when it can tak
   let ok, no; const p = new Promise((a, b) => { ok = a; no = b; }); p.catch(() => {});
   asrInit = { p, ok, no, quiet: !!quiet };
   asrLastMsg = Date.now(); asrStep = 'запуск движка'; asrShow('Запускаю распознавание…', 'busy');
+  jstep('Загружаю распознавание иврита в воркер', ls.get('st-asr-ok') === '1' ? 'модель в телефоне' : 'модели в телефоне нет: будет качать');
   try { asr = new Worker('asr-worker.js'); } catch (e) { setTimeout(() => asrFail('браузер не запустил фоновый поток: ' + (e && e.message || e)), 0); return p; }
   asr.onmessage = ({ data }) => onAsr(data);
   asr.onerror = e => asrFail('движок упал' + (e && e.message ? ': ' + e.message : ''));
@@ -178,7 +180,7 @@ function asrWarm(quiet) { // loads the recognizer once; resolves when it can tak
   return p;
 }
 function asrFail(msg) {
-  logErr('Распознавание', 'ivrit.ai', msg); asrShow('Не получилось: ' + msg, 'bad');
+  logErr('Распознавание', 'ivrit.ai', msg); try { mt && mt.error('Распознавание не запустилось', msg); } catch (_) {} asrShow('Не получилось: ' + msg, 'bad');
   const net = /скачался|fetch|network|load failed|HTTP/i.test(msg);
   say('Распознавание иврита не запустилось: ' + msg + (net ? '. Модель качается с huggingface.co один раз: проверь интернет и нажми «Слушать» ещё раз.' : '.'), true);
   if (asrInit) { asrInit.no(new Error(msg)); asrInit = null; }
@@ -188,9 +190,10 @@ function asrFail(msg) {
 }
 function onAsr(d) {
   asrLastMsg = Date.now();
-  if (d.type === 'progress') { asrStep = d.message; asrShow(d.message, 'busy'); if (on || (asrInit && !asrInit.quiet)) say(d.message); return; }
+  if (d.type === 'progress') { const kind = d.message.replace(/[\d.,≈]+/g, '#'); if (kind !== asrKind) { asrKind = kind; jnote('Распознавание', d.message); } asrStep = d.message; asrShow(d.message, 'busy'); if (on || (asrInit && !asrInit.quiet)) say(d.message); return; }
   if (d.type === 'ready') {
     asrReady = true; ls.set('st-asr-ok', '1'); asrShow('Готово: модель лежит в телефоне, второй раз качать не нужно.', 'ok');
+    jstep('Распознавание готово', Math.round((d.ms || 0) / 100) / 10 + ' с' + (d.fromNet ? ', качала из сети' : ', из телефона'));
     const quiet = asrInit && asrInit.quiet;
     if (asrInit) { asrInit.ok(); asrInit = null; }
     if (!on && !quiet) say('Распознавание иврита готово' + (d.fromNet ? ' и сохранено в телефоне' : '') + '. Нажми «Слушать».');
@@ -230,6 +233,8 @@ async function start() {
   on = true; go.textContent = 'Стоп'; go.className = 'on';
   partial = ''; preBuf = []; preLen = 0; rtf = 0; phrases = 0; showCnt();
   say('Включаю микрофон (версия ' + VER + ')…');
+  await mtReady; // модуль перевода мог ещё грузиться: дальше он решает порядок
+  jstep('Нажала «Слушать»: включаю микрофон');
   try { ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { say('Звук в этом браузере не запускается: ' + e.message, true); idle(); return; }
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: false, noiseSuppression: $('#ns').checked, autoGainControl: true } }); }
   catch (e) { say('Микрофон не дали: ' + (e && e.name || e) + '. Разреши микрофон для этого сайта в настройках Safari.', true); idle(); stopMic(); return; }
@@ -248,7 +253,7 @@ async function start() {
     proc.onaudioprocess = ev => onPcm(downsample16(new Float32Array(ev.inputBuffer.getChannelData(0)), ctx.sampleRate));
     src.connect(proc); proc.connect(mute);
   }
-  startedAt = Date.now();
+  startedAt = Date.now(); jnote('Микрофон пишет');
   if (!asrReady) say(ls.get('st-asr-ok') === '1' ? 'Запускаю распознавание иврита… Микрофон уже пишет.' : 'Первый запуск: скачиваю распознавание иврита (≈72 МБ, один раз). Микрофон уже пишет.');
   if (mt && mt.loading) { say('Жду, пока загрузится перевод… Микрофон уже пишет.'); await mt.loading; if (!on) return; } // не грузить оба движка сразу: пик памяти
   try { await asrWarm(); } catch (_) { return; } // asrFail has told what went wrong
@@ -256,7 +261,8 @@ async function start() {
   asr.postMessage({ type: 'start' }); asrLive = true;
   for (const f of preBuf) asr.postMessage({ type: 'audio', samples: f }, [f.buffer]);
   preBuf = []; preLen = 0;
-  say('Слушаю. Иврит появляется строкой по ходу речи.');
+  jstep('Слушаю', 'распознавание и ' + (mt && mt.state === 'ready' ? 'перевод работают' : 'без перевода'));
+  say('Слушаю. Иврит появляется строкой по ходу речи' + (mt && mt.state === 'ready' ? ', под ним перевод.' : '.'));
 }
 function stop() {
   if (!on) return stopping;
@@ -266,6 +272,7 @@ function stop() {
     stopMic(); preBuf = []; preLen = 0;
     if (asrLive && asr) { asrLive = false; await new Promise(r => { finishedCb = r; asr.postMessage({ type: 'finish' }); setTimeout(r, 6000); }); }
     asrLive = false; partial = ''; showPartial();
+    jnote('Остановлено');
     if (startedAt) { const min = Math.round((Date.now() - startedAt) / 60000); if (st.className !== 'bad') say('Остановлено. Слушала ' + min + ' мин.'); startedAt = 0; }
   })().finally(() => { stopping = null; });
   return stopping;
@@ -305,21 +312,51 @@ function mtShow(t, kind) {
   $('#mtload').disabled = st === 'loading';
   $('#mtpick').style.display = st === 'ready' || st === 'loading' ? 'none' : '';
 }
+// Распознавание должно лежать в телефоне ДО того, как перевод займёт 1,3 ГБ: скачивание поверх перевода роняет вкладку.
+const ASR_CACHE = 'perevodchik-ivrit-zipformer-v1', ASR_FILES = ['tokens.txt', 'decoder.int8.onnx', 'joiner.int8.onnx', 'encoder.int8.onnx'];
+async function asrCached() {
+  try { const c = await caches.open(ASR_CACHE); for (const f of ASR_FILES) { const h = await c.match('https://model.local/' + f); if (!h || !+h.headers.get('x-len')) return false; } return true; } catch (_) { return false; }
+}
+async function ensureAsr() {
+  if (asrInit) { try { await asrInit.p; } catch (_) {} } // уже качается или запускается — дождаться
+  if (asrReady && !on) { // загружено и не слушает: выгружаю на время загрузки перевода, чтобы пик памяти был как в проверке 01:30
+    try { asr && asr.terminate(); } catch (_) {} asr = null; asrReady = asrLive = false;
+    jnote('Распознавание выгружено на время загрузки перевода', 'запустится снова из телефона');
+  }
+  if (asrReady || await asrCached()) { jnote('Распознавание уже в телефоне'); return; }
+  mt && mt.runAsr();
+  jstep('Скачиваю распознавание иврита до перевода', '≈72 МБ, потоком в память телефона');
+  mtShow('Сначала скачиваю распознавание иврита (≈72 МБ, один раз)…', 'busy');
+  await new Promise((ok, no) => {
+    let w; try { w = new Worker('asr-worker.js'); } catch (e) { no(e); return; }
+    w.onmessage = ({ data: d }) => {
+      if (d.type === 'progress') { asrShow(d.message, 'busy'); mtShow(d.message, 'busy'); return; }
+      if (d.type === 'stored') { jnote('Распознавание: сохранён ' + d.file, Math.round(d.bytes / 1e6) + ' МБ, ' + d.how); return; }
+      if (d.type === 'fetched') { w.terminate(); ok(); return; }
+      if (d.type === 'error') { w.terminate(); no(new Error(d.message)); }
+    };
+    w.onerror = e => { w.terminate(); no(new Error('движок упал' + (e && e.message ? ': ' + e.message : ''))); };
+    w.postMessage({ type: 'fetch' });
+  }).then(() => { jstep('Распознавание скачано и сохранено'); mt && mt.finishAsr({ ok: true }); asrShow('Распознавание скачано ✓, запустится после перевода.', 'ok'); },
+          e => { logErr('Распознавание', 'ivrit.ai', 'не скачалось: ' + e.message); mt && mt.finishAsr({ error: e.message }); asrShow('Не скачалось: ' + e.message, 'bad'); throw e; });
+}
 const mtImport = window.__mtImport || (u => import(u));
 const mtReady = mtImport('./offline/mt.mjs?v=' + encodeURIComponent(VER)).then(m => {
-  mt = m.createMt(VER, { status: mtShow, err: (step, msg) => logErr(step, 'Hy-MT3', msg), extra: () => 'версия ' + VER + '\n' + (errLines() || 'Ошибок нет.') });
+  mt = m.createMt(VER, { status: mtShow, err: (step, msg) => logErr(step, 'Hy-MT3', msg), extra: () => 'версия ' + VER + '\n' + (errLines() || 'Ошибок нет.'), beforeLoad: ensureAsr });
   window.addEventListener('pagehide', e => mt.onHide(e.persisted));
   window.addEventListener('pageshow', e => { if (e.persisted) location.reload(); }); // из кэша «Назад»: движок уже закрыт, грузим заново
-  $('#mtfile').onchange = () => { const f = $('#mtfile').files[0]; $('#mtfile').value = ''; if (!f) return; mtShow('Перевод: начинаю…', 'busy'); mt.start(f).then(() => mtShow($('#mtst').textContent, $('#mtst').className)); mtShow($('#mtst').textContent, 'busy'); };
-  $('#mtload').onclick = () => { mtShow('Перевод: загружаю из памяти телефона…', 'busy'); mt.start(null).then(() => mtShow($('#mtst').textContent, $('#mtst').className)); mtShow($('#mtst').textContent, 'busy'); };
+  const afterMt = () => { mtShow($('#mtst').textContent, $('#mtst').className); asrAfterMt(); };
+  $('#mtfile').onchange = () => { const f = $('#mtfile').files[0]; $('#mtfile').value = ''; if (!f) return; mtShow('Перевод: начинаю…', 'busy'); mt.start(f).then(afterMt); mtShow($('#mtst').textContent, 'busy'); };
+  $('#mtload').onclick = () => { mtShow('Перевод: загружаю из памяти телефона…', 'busy'); mt.start(null).then(afterMt); mtShow($('#mtst').textContent, 'busy'); };
   $('#mtshare').onclick = async () => { const r = await mt.share(); if (r === 'copied') say('Журнал скопирован, вставь его в чат.'); else if (typeof r === 'string' && r.length > 20) { $('#errtext').textContent = r; $('#errlog').open = true; say('Не получилось поделиться: журнал открыт ниже, скопируй его.'); } };
   $('#mtdel').onclick = async () => { const b = $('#mtdel'); if (b.dataset.a !== '1') { b.dataset.a = '1'; b.textContent = 'Точно удалить модель?'; setTimeout(() => { b.dataset.a = ''; b.textContent = 'Удалить модель перевода из телефона'; }, 3000); return; } b.dataset.a = ''; b.textContent = 'Удалить модель перевода из телефона'; await mt.forget(); mtShow(mt.state === 'ready' ? 'Модель удалена из памяти телефона; до закрытия перевод ещё работает.' : 'Модель удалена из памяти телефона.', ''); };
   mtShow('', '');
   const b = mt.boot(); mtShow($('#mtst').textContent, $('#mtst').className);
   return b.then(() => mtShow($('#mtst').textContent, $('#mtst').className));
 }).catch(e => { logErr('Перевод', 'Hy-MT3', 'модуль перевода не загрузился: ' + (e && e.message || e)); mtShow('Перевод не запустился: ' + (e && e.message || e), 'bad'); });
-// распознавание грузим после перевода, чтобы два движка не набирали память одновременно
-if (ls.get('st-asr-ok') === '1') mtReady.finally(() => asrWarm(true)); // the model is in the phone already: get it ready before the tap
+// распознавание запускаем после перевода, чтобы два движка не набирали память одновременно; и только из телефона, без скачивания
+async function asrAfterMt() { if (!asrReady && !asrInit && (await asrCached())) asrWarm(true); }
+mtReady.finally(asrAfterMt);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
 window.__t = { get mt() { return mt; }, mtReady, onAsr, get partial() { return partial; }, get lines() { return lines; }, start, stop };
 }
