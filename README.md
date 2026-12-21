@@ -12,6 +12,10 @@
 - Движок: [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) v1.13.7, Apache License 2.0 (текст лицензии: `vendor/sherpa-1.13.7/LICENSE-Apache-2.0.txt`). Файлы взяты из npm-пакета `sherpa-onnx@1.13.7`: `sherpa-onnx.wasm` (= `sherpa-onnx-wasm-nodejs.wasm`, без изменений) и `sherpa-onnx-asr.js` без изменений; `sherpa-onnx-wasm-web.js` — это `sherpa-onnx-wasm-nodejs.js`, изменённый скриптом `tools/patch_glue.py`, чтобы работать в браузерном Worker (файлы в памяти вместо файловой системы Node).
 - Схема распознавания на телефоне (AudioWorklet 16 кГц → Worker с Zipformer) повторяет вариант, который ChatGPT-агент «Астра» проверил на iPhone.
 
+## Замер памяти распознавания
+
+«Настройки → Замер памяти распознавания» выгружает перевод и по очереди поднимает распознавание одно с четырьмя наборами настроек onnxruntime: как сейчас, без arena (`EnableCpuMemArena=0`), без prepack (`SessionConfig.session.disable_prepacking=1`), оба (плюс `EnableMemPattern=0`). Настройки передаются без пересборки: sherpa-onnx читает provider вида `cpu:<файл>` и файл key=value (`sherpa-onnx/csrc/session.cc`, `SplitProviderAndConfig`; строки есть в `sherpa-onnx.wasm` 1.13.7). Для каждого варианта в журнал пишется записанная память после загрузки и после 10 с тестового звука и скорость распознавания. Обычная работа идёт с настройками по умолчанию.
+
 ## Версия
 
 Метка версии — константа `VER` в `index.html` (израильское время сборки), та же строка лежит в `version.txt`. При открытии страница сверяет себя с `version.txt` на сайте: если открылась старая копия (так бывает после падения вкладки), перезагружается один раз, а если и после этого старая — пишет, что закрыть вкладку и открыть адрес заново. Тест `appsim-stream.mjs` проверяет, что `version.txt` совпадает с `VER`.

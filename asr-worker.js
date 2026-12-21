@@ -114,7 +114,9 @@ async function create(opts) {
   const wasm = await readAll(wr, got => 'Загружаю движок распознавания: ' + Math.round(got / 1e6) + ' из 15 МБ…');
   send('progress', { message: 'Готовлю движок распознавания…' });
   importScripts(new URL('sherpa-onnx-wasm-web.js', VENDOR).href, new URL('sherpa-onnx-asr.js', VENDOR).href);
-  M = await self.createSherpaModule({ wasmBinary: wasm, print: () => {}, printErr: () => {} });
+  // sherpa prints its own provider-config lines to stderr: passed on, so the journal shows the settings were applied
+  const say = t => { if (/Provider|config|Config|prepack|arena|Arena/.test(String(t))) send('log', { text: String(t).slice(0, 300) }); };
+  M = await self.createSherpaModule({ wasmBinary: wasm, print: say, printErr: say });
   let freedMB = freeNow(wasm); // the engine is compiled: its 15 MB of bytes are not needed any more
   const cache = self.caches ? await self.caches.open(CACHE).catch(() => null) : null;
   const bases = (opts && opts.bases) || DEFAULT_BASES;
@@ -141,6 +143,10 @@ async function create(opts) {
     rule1MinTrailingSilence: 2.0, rule2MinTrailingSilence: (opts && opts.pause) || 0.6, rule3MinUtteranceLength: (opts && opts.maxSec) || 12,
   };
   if (opts && opts.modelConfig) cfg.modelConfig = opts.modelConfig;
+  // onnxruntime settings without rebuilding: sherpa-onnx reads «cpu:<file>» as provider plus a key=value file
+  // (sherpa-onnx/csrc/session.cc, SplitProviderAndConfig): EnableCpuMemArena, EnableMemPattern, SessionConfig.<ort key>.
+  // Only the memory check in Settings sends ortConfig; normal use keeps the defaults.
+  if (opts && opts.ortConfig) { M.FS.writeFile('/ort.cfg', opts.ortConfig); cfg.modelConfig.provider = 'cpu:/ort.cfg'; }
   recognizer = createOnlineRecognizer(M, cfg);
   for (const name of files) { try { M.FS.unlink('/' + name); } catch (_) {} } // the engine holds its own copy now
   for (const b of held) freedMB += freeNow(b); // the model files in JS: freed now, not at the next garbage collection
@@ -199,7 +205,7 @@ onmessage = ({ data: d }) => {
         if (text) send('final', { text, reason: 'stop', audioAt: audioSec, startAt: segStart });
         stream.free(); stream = null;
       }
-      send('finished');
+      send('finished', { rtf: audioSec ? busySec / audioSec : 0, audioSec });
     }
   }).catch(e => send('error', { message: String(e && e.message || e) }));
 };

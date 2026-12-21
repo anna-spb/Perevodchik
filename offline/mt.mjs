@@ -240,5 +240,8 @@ export function createMt(ver, ui, env = {}) {
     // шаги распознавания и микрофона пишутся в тот же журнал, до начала шага: обрыв на них тоже виден
     step: (a, b) => J.step(a, b), note: (a, b) => J.note(a, b), error: (a, b) => J.error(a, b),
     runAsr: () => J.startRun(RUN_ASR, { version: ver }), finishAsr: (r) => J.finish(r), get crash() { return crash; },
+    startRun: (name, e) => J.startRun(name, Object.assign({ version: ver }, e || {})), finishRun: (r) => J.finish(r),
+    // выгрузить перевод (для замера памяти распознавания одного): воркер движка закрывается сразу
+    unload(why) { if (workRun) { J.finish({ unloaded: why }); workRun = false; } beat(false); if (wll) { try { wll.exit(); } catch {} wll = null; } state = 'none'; J.note('Перевод выгружен', why); },
   };
 }

@@ -202,5 +202,45 @@ assert.equal(splitWords(Array(60).fill('מילה').join(' ')).length, 3);
   assert.deepEqual(errs, [], 'ошибки страницы: ' + errs.join('\n'));
 }
 
+// 6. «Замер памяти распознавания»: перевод выгружается, 4 варианта по очереди, у каждого свой воркер и свои настройки,
+// в журнале память и скорость; обычное распознавание потом без настроек
+{
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const errs = []; const vc = new VirtualConsole(); vc.on('jsdomError', (e) => errs.push(String(e.stack || e)));
+  const workers = []; const eng = fakeEngine(); const cached = new Set(['tokens.txt', 'decoder.int8.onnx', 'joiner.int8.onnx', 'encoder.int8.onnx'].map((f) => 'https://model.local/' + f));
+  const dom = new JSDOM(html, { url: 'https://anna-spb.github.io/Perevodchik/', runScripts: 'dangerously', pretendToBeVisual: true, virtualConsole: vc,
+    beforeParse(w) {
+      w.caches = { open: async () => ({ match: async (k) => cached.has(k) ? { headers: { get: () => '100' } } : undefined }) };
+      w.Worker = class { constructor() { this.sent = []; workers.push(this); }
+        postMessage(m) { this.sent.push(m); const a = (d, t = 1) => setTimeout(() => this.onmessage && this.onmessage({ data: d }), t);
+          const cfg = this.sent[0] && this.sent[0].opts && this.sent[0].opts.ortConfig;
+          if (m.type === 'init') { if (cfg) a({ type: 'log', text: 'Provider config: EnableCpuMemArena=0' }); a({ type: 'ready', ms: 800, heapMB: 512, usedMB: cfg ? 70 : 98 }, 3); }
+          if (m.type === 'finish') a({ type: 'finished', rtf: cfg ? 0.15 : 0.12 });
+          if (m.type === 'heap') a({ type: 'heap', heapMB: 512, usedMB: cfg ? 72 : 101 }, 2); }
+        terminate() { this.dead = 1; } };
+      w.__mtImport = async () => ({ createMt: (ver, u) => createMt(ver, u, { storage: w.localStorage, idb: fakeIdb(), importEngine: eng.importEngine }) });
+    } });
+  const w = dom.window, $ = (s) => w.document.querySelector(s);
+  globalThis.document = w.document;
+  await sleep(40);
+  Object.defineProperty($('#mtfile'), 'files', { value: [model()], configurable: true });
+  $('#mtfile').dispatchEvent(new w.Event('change')); await sleep(3300);
+  assert.equal(w.__t.mt.state, 'ready');
+  const before = workers.length;
+  $('#asrmem').click(); await sleep(7000);
+  assert.equal(w.__t.mt.state, 'none', 'перевод выгружен на время замера'); assert.equal(eng.seen.exits, 1);
+  const m = workers.slice(before, before + 4);
+  assert.deepEqual(m.map((x) => x.sent[0].opts.ortConfig), [null, 'EnableCpuMemArena=0\nDEBUG=1\n', 'SessionConfig.session.disable_prepacking=1\nDEBUG=1\n', 'EnableCpuMemArena=0\nEnableMemPattern=0\nSessionConfig.session.disable_prepacking=1\nDEBUG=1\n']);
+  assert.ok(m.every((x) => x.dead), 'каждый вариант закрыт');
+  assert.ok(m.every((x) => x.sent.filter((y) => y.type === 'audio').length === 100), '10 с звука каждому');
+  const jt = w.__t.mt.journal.text();
+  assert.match(jt, /Замер: как сейчас \| после загрузки записано ≈98 МБ, после 10 с звука ≈101 МБ \(wasm 512 МБ\); загрузка 0\.8 с; распознавание тратит 12% времени речи/);
+  assert.match(jt, /Замер: sherpa \| Provider config: EnableCpuMemArena=0/);
+  assert.match(jt, /Замер памяти распознавания: итог \| как сейчас: ≈101 МБ, 12%; без arena: ≈72 МБ, 15%; без prepack: ≈72 МБ, 15%; без arena и prepack: ≈72 МБ, 15%/);
+  const last = workers.at(-1); assert.equal(last.sent[0].type, 'init'); assert.equal(last.sent[0].opts.ortConfig, undefined, 'обычное распознавание — по умолчанию');
+  assert.match($('#st').textContent, /Замер готов/);
+  assert.deepEqual(errs, [], errs.join('\n'));
+}
+
 console.log('app-mt: все проверки прошли');
 process.exit(0);

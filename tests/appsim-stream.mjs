@@ -24,7 +24,7 @@ assert.deepEqual(errs, [], 'page errors: ' + errs.join('\n'));
 // nothing of Gemini is left on the page
 const text = w.document.body.textContent;
 for (const word of ['Gemini', 'Ключ', 'Итог встречи', 'Прослушать', 'Режим перевода', 'модель, которая']) assert.ok(!text.includes(word), 'left over: ' + word);
-assert.equal(w.document.querySelectorAll('button').length, 11, 'buttons: A−, A+, Слушать, Загрузить перевод, Копировать, Новая встреча, Скачать, Поделиться журналом, Удалить модель, 2 in the journal');
+assert.equal(w.document.querySelectorAll('button').length, 12, 'buttons: A−, A+, Слушать, Загрузить перевод, Копировать, Новая встреча, Скачать, Замер памяти, Поделиться журналом, Удалить модель, 2 in the journal');
 assert.equal($('#mtload').style.display, 'none', 'без модели в телефоне — только выбор файла'); assert.notEqual($('#mtpick').style.display, 'none');
 assert.match($('#ver').textContent, /21 дек/);
 assert.equal(w.getComputedStyle(w.document.documentElement).getPropertyValue('--fs'), '31px', 'font size kept');
