@@ -3,6 +3,7 @@ import { JSDOM, VirtualConsole } from 'jsdom'; import fs from 'node:fs'; import 
 const html = fs.readFileSync(process.argv[2], 'utf8');
 const errs = []; const vc = new VirtualConsole(); vc.on('jsdomError', e => errs.push(String(e.stack || e))); vc.on('error', e => errs.push(String(e)));
 const nets = []; let workers = [];
+const noMt = { state: 'none', loading: null, queued: 0, hasStored: () => false, boot: async () => false, onHide() {} };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const dom = new JSDOM(html, { url: 'https://anna-spb.github.io/Perevodchik/', runScripts: 'dangerously', pretendToBeVisual: true, virtualConsole: vc,
   beforeParse(w) {
@@ -15,6 +16,7 @@ const dom = new JSDOM(html, { url: 'https://anna-spb.github.io/Perevodchik/', ru
       createMediaStreamSource() { return new Node(); } createGain() { const g = new Node(); g.gain = {}; return g; } createScriptProcessor() { return new Node(); } close() {} resume() {} };
     Object.defineProperty(w.navigator, 'mediaDevices', { value: { getUserMedia: async c => { w.__gum = c; return { getTracks: () => [{ stop() {} }] }; } } });
     Object.defineProperty(w.navigator, 'wakeLock', { value: { request: async () => ({ release() {} }) } });
+    w.__mtImport = async () => ({ createMt: () => noMt }); // перевода нет: модель не выбрана (перевод проверяет tests/app-mt.mjs)
   } });
 const w = dom.window, $ = s => w.document.querySelector(s);
 await sleep(30);
@@ -22,8 +24,9 @@ assert.deepEqual(errs, [], 'page errors: ' + errs.join('\n'));
 // nothing of Gemini is left on the page
 const text = w.document.body.textContent;
 for (const word of ['Gemini', 'Ключ', 'Итог встречи', 'Прослушать', 'Режим перевода', 'модель, которая']) assert.ok(!text.includes(word), 'left over: ' + word);
-assert.equal(w.document.querySelectorAll('button').length, 8, 'buttons: A−, A+, Слушать, Копировать, Новая встреча, Скачать, 2 in the journal');
-assert.match($('#ver').textContent, /19 дек/);
+assert.equal(w.document.querySelectorAll('button').length, 11, 'buttons: A−, A+, Слушать, Загрузить перевод, Копировать, Новая встреча, Скачать, Поделиться журналом, Удалить модель, 2 in the journal');
+assert.equal($('#mtload').style.display, 'none', 'без модели в телефоне — только выбор файла'); assert.notEqual($('#mtpick').style.display, 'none');
+assert.match($('#ver').textContent, /21 дек/);
 assert.equal(w.getComputedStyle(w.document.documentElement).getPropertyValue('--fs'), '31px', 'font size kept');
 assert.equal(workers.length, 0, 'no download before first use');
 // listen
@@ -56,7 +59,7 @@ assert.match($('#st').textContent, /huggingface\.co/); assert.match($('#asrst').
 // new meeting needs two taps
 $('#clr').click(); assert.equal(JSON.parse(w.localStorage.getItem('st-lines')).length, 3); $('#clr').click(); assert.equal(JSON.parse(w.localStorage.getItem('st-lines')).length, 0);
 // next page load: the model is in the phone, so it gets ready quietly
-const dom2 = new JSDOM(html, { url: 'https://anna-spb.github.io/Perevodchik/', runScripts: 'dangerously', pretendToBeVisual: true, virtualConsole: vc, beforeParse(w2) { w2.localStorage.setItem('st-asr-ok', '1'); w2.Worker = class { constructor() { this.sent = []; workers.push(this); } postMessage(m) { this.sent.push(m); } terminate() {} }; } });
+const dom2 = new JSDOM(html, { url: 'https://anna-spb.github.io/Perevodchik/', runScripts: 'dangerously', pretendToBeVisual: true, virtualConsole: vc, beforeParse(w2) { w2.__mtImport = async () => ({ createMt: () => noMt }); w2.localStorage.setItem('st-asr-ok', '1'); w2.Worker = class { constructor() { this.sent = []; workers.push(this); } postMessage(m) { this.sent.push(m); } terminate() {} }; } });
 await sleep(20); assert.equal(workers.at(-1).sent[0].type, 'init', 'warm start on load');
 assert.deepEqual(nets, [], 'the page itself fetched nothing');
 assert.deepEqual(errs, [], 'page errors: ' + errs.join('\n'));

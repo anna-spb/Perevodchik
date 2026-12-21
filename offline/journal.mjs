@@ -3,9 +3,11 @@
 // storage: объект с getItem/setItem/removeItem (localStorage или подделка в тестах).
 export const KEY_LOG = 'olab.journal.v1';
 export const KEY_RUN = 'olab.run.v1';
+const KEY_LOG_DEFAULT = KEY_LOG, KEY_RUN_DEFAULT = KEY_RUN;
 const MAX_ENTRIES = 700, MAX_LINE = 400;
 
-export function createJournal(storage, now = () => Date.now()) {
+export function createJournal(storage, now = () => Date.now(), keys = {}) {
+  const KEY_LOG = keys.log || KEY_LOG_DEFAULT, KEY_RUN = keys.run || KEY_RUN_DEFAULT; // приложение ведёт свой журнал под своими ключами
   const read = (k, d) => { try { const v = storage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } };
   const write = (k, v) => { try { storage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } };
   let entries = read(KEY_LOG, []);

@@ -1,0 +1,151 @@
+// Перевод в приложении (offline/mt.mjs + index.html) с поддельным движком wllama и поддельным IndexedDB.
+// Запуск: node tests/app-mt.mjs (нужен jsdom). Настоящая модель тут не грузится: проверяется порядок шагов, журнал, обрывы, интерфейс.
+import { JSDOM, VirtualConsole } from 'jsdom';
+import fs from 'node:fs';
+import assert from 'node:assert/strict';
+import { createMt, splitWords, PARAMS, ENGINE, MAX_TRIES } from '../offline/mt.mjs';
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+class MemStore { constructor() { this.m = new Map(); } getItem(k) { return this.m.has(k) ? this.m.get(k) : null; } setItem(k, v) { this.m.set(k, String(v)); } removeItem(k) { this.m.delete(k); } }
+globalThis.document = globalThis.document || { visibilityState: 'visible' };
+
+// поддельный IndexedDB: одно хранилище, get/put/delete
+function fakeIdb() {
+  const data = new Map();
+  return { data, open() {
+    const req = {};
+    setTimeout(() => {
+      const db = { objectStoreNames: { contains: () => true }, createObjectStore() {}, close() {},
+        transaction() {
+          const tx = {}; const ops = [];
+          const mk = (f) => { const r = {}; ops.push(() => { r.result = f(); r.onsuccess && r.onsuccess(); }); return r; };
+          tx.objectStore = () => ({ get: (k) => mk(() => data.get(k)), put: (v, k) => mk(() => { data.set(k, v); }), delete: (k) => mk(() => { data.delete(k); }) });
+          setTimeout(() => { ops.forEach((o) => o()); tx.oncomplete && tx.oncomplete(); }, 1);
+          return tx;
+        } };
+      req.result = db; req.onupgradeneeded && req.onupgradeneeded(); req.onsuccess && req.onsuccess();
+    }, 1);
+    return req;
+  } };
+}
+
+// поддельный движок: запоминает, как его создали; loadModel можно «повесить», чтобы изобразить смерть вкладки
+function fakeEngine(opts = {}) {
+  const seen = { urls: [], loads: [], prompts: [], exits: 0 };
+  const importEngine = async (url) => {
+    seen.urls.push(url); seen.read = JSON.parse(JSON.stringify(globalThis.LAB_READ));
+    class Wllama {
+      constructor(paths, cfg) { seen.paths = paths; this.log = cfg.logger; }
+      setCompat(c) { seen.compat = c; }
+      async loadModel(files, p) {
+        seen.loads.push({ name: files[0].name, size: files[0].size, p });
+        this.log.log('[pause] Файл дочитан, жду 3 с'); this.log.log('[pause] Пауза окончена: 3.0 с, Atomics.wait');
+        if (opts.hang) return new Promise(() => {});
+        if (opts.fail) throw new Error('memory');
+      }
+      async createChatCompletion(req) { const t = req.messages[0].content; seen.prompts.push(t); return { choices: [{ message: { content: '<think></think>RU(' + t.split('\n\n')[1].split(' ').length + ')' } }] }; }
+      exit() { seen.exits++; return Promise.resolve(); }
+    }
+    return { Wllama };
+  };
+  return { seen, importEngine };
+}
+const statusLog = [];
+const ui = { status: (t, k) => statusLog.push([t, k]), err: (s, m) => statusLog.push(['ERR', s + ': ' + m]), extra: () => 'журнал ошибок приложения' };
+const model = () => new File([new Uint8Array(1000)], 'Hy-MT3-1.8B-Q4_K_M.gguf');
+
+// 1. Длинные строки режутся по 25 слов
+assert.deepEqual(splitWords('a b c', 2), ['a b', 'c']);
+assert.equal(splitWords(Array(60).fill('מילה').join(' ')).length, 3);
+
+// 2. Выбранный файл: сохраняется в телефоне, грузится как кнопка «с паузой перед стартом», переводит по очереди
+{
+  const store = new MemStore(), idb = fakeIdb(), eng = fakeEngine();
+  const mt = createMt('21 дек, 09:30', ui, { storage: store, idb, importEngine: eng.importEngine });
+  assert.equal(await mt.start(model()), true);
+  assert.equal(mt.state, 'ready');
+  assert.match(eng.seen.urls[0], new RegExp('/vendor/wllama-4\\.1\\.0/' + ENGINE.replace('.', '\\.') + '\\?v=21'));
+  assert.equal(eng.seen.read.sync, true); assert.equal(eng.seen.read.pauseAtEndMs, 3000); assert.match(eng.seen.read.pingUrl, /offline\/pause-ping\.txt$/);
+  assert.deepEqual(eng.seen.loads[0].p, Object.assign({ log_level: 2 }, PARAMS));
+  assert.deepEqual(PARAMS, { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 1 }, 'параметры как в 01:30');
+  assert.match(eng.seen.compat.wasm, /compat\/wllama\.wasm$/);
+  assert.equal(idb.data.get('gguf').name, 'Hy-MT3-1.8B-Q4_K_M.gguf', 'файл лёг в телефон');
+  const text = mt.journal.text();
+  for (const s of ['Модель сохранена в телефоне', 'Загружаю движок wllama 4.1.0', 'Гружу модель в движок', 'Файл дочитан, жду 3 с', 'Пауза окончена | 3.0 с, Atomics.wait; движок создаёт контекст', 'Модель загружена'])
+    assert.ok(text.includes(s), 'в журнале нет: ' + s);
+  // две строки подряд: вторая ждёт первую; длинная — кусками
+  const p1 = mt.translate('שלום לכולם'), p2 = mt.translate(Array(30).fill('מילה').join(' '));
+  assert.equal(mt.queued, 2);
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(r1.ru, 'RU(2)'); assert.equal(r2.ru, 'RU(25) RU(5)'); assert.ok(r1.ms >= 0 && r2.waitMs >= 0);
+  assert.equal(eng.seen.prompts[0], 'Translate the following text into Russian.\n\nשלום לכולם');
+  assert.equal(mt.queued, 0);
+  assert.match(mt.journal.text(), /Строка 1 \| [\d.]+ с перевод, [\d.]+ с ждала очереди \| RU\(2\)/);
+  // закрыла страницу — не обрыв, движок закрыт
+  mt.onHide(false); assert.equal(eng.seen.exits, 1);
+  const again = createMt('21 дек, 09:30', ui, { storage: store, idb, importEngine: fakeEngine().importEngine });
+  await again.boot(); assert.ok(!statusLog.some(([a]) => a === 'ERR'), 'обрыва не было'); assert.equal(again.state, 'ready', 'при открытии модель из телефона грузится сама');
+  again.onHide(false);
+}
+
+// 3. Вкладка умерла при загрузке: при следующем открытии загрузка повторяется сама, не больше MAX_TRIES раз подряд
+{
+  const store = new MemStore(), idb = fakeIdb();
+  const first = createMt('v', ui, { storage: store, idb, importEngine: fakeEngine({ hang: true }).importEngine });
+  first.start(model()); await sleep(30); // «вкладка умерла» на шаге загрузки
+  assert.match(first.journal.interrupted().stage, /Пауза окончена/);
+  for (let i = 1; i <= MAX_TRIES; i++) {
+    const mt = createMt('v', ui, { storage: store, idb, importEngine: fakeEngine({ hang: true }).importEngine });
+    statusLog.length = 0; mt.boot(); await sleep(30);
+    if (i < MAX_TRIES) { assert.equal(mt.state, 'loading', 'повтор ' + i); assert.match(mt.journal.text(), new RegExp('Повторяю загрузку сама \\| попытка ' + (i + 1))); }
+    else { assert.equal(mt.state, 'failed'); assert.match(statusLog.at(-1)[0], /обрывалась 3 раза подряд/); }
+    assert.ok(statusLog.some(([a, b]) => a === 'ERR' && /оборвалась на шаге/.test(b)), 'обрыв в журнале ошибок');
+  }
+  // по кнопке — снова пробует, и удачная загрузка сбрасывает счётчик
+  const mt = createMt('v', ui, { storage: store, idb, importEngine: fakeEngine().importEngine });
+  await mt.boot(); assert.equal(mt.state, 'failed'); assert.equal(await mt.start(null), true); assert.equal(mt.state, 'ready');
+  assert.equal(store.getItem('mt.tries'), '0'); mt.onHide(false);
+}
+
+// 4. Ошибка загрузки (не обрыв): видно сообщение, перевода нет, строки не ждут вечно
+{
+  statusLog.length = 0;
+  const mt = createMt('v', ui, { storage: new MemStore(), idb: null, importEngine: fakeEngine({ fail: true }).importEngine });
+  assert.equal(await mt.start(model()), false); assert.equal(mt.state, 'failed');
+  assert.match(statusLog.at(-1)[0], /Перевод не загрузился: memory/);
+  assert.equal(await mt.translate('שלום'), null);
+}
+
+// 5. Приложение: выбрала файл → перевод готов → распознанная строка получает русский перевод и ⏱
+{
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const errs = []; const vc = new VirtualConsole(); vc.on('jsdomError', (e) => errs.push(String(e.stack || e)));
+  const workers = []; const eng = fakeEngine();
+  const dom = new JSDOM(html, { url: 'https://anna-spb.github.io/Perevodchik/', runScripts: 'dangerously', pretendToBeVisual: true, virtualConsole: vc,
+    beforeParse(w) {
+      w.Worker = class { constructor() { this.sent = []; workers.push(this); } postMessage(m) { this.sent.push(m); } terminate() {} };
+      w.__mtImport = async () => ({ createMt: (ver, u) => createMt(ver, u, { storage: w.localStorage, idb: fakeIdb(), importEngine: eng.importEngine }) });
+    } });
+  const w = dom.window, $ = (s) => w.document.querySelector(s);
+  globalThis.document = w.document;
+  await sleep(30);
+  assert.equal($('#mtload').style.display, 'none'); assert.notEqual($('#mtpick').style.display, 'none');
+  Object.defineProperty($('#mtfile'), 'files', { value: [model()], configurable: true });
+  $('#mtfile').dispatchEvent(new w.Event('change')); await sleep(60);
+  assert.match($('#mtst').textContent, /Перевод готов ✓/); assert.equal($('#mtpick').style.display, 'none');
+  // распознавание: одна строка
+  w.__t.onAsr({ type: 'final', text: 'שלום לכולם' });
+  assert.match($('#log .e').textContent, /перевожу…/);
+  await sleep(30);
+  const row = $('#log .e');
+  assert.equal(row.querySelector('.ru').textContent, 'RU(2)'); assert.equal(row.querySelector('.he').textContent, 'שלום לכולם');
+  assert.match(row.querySelector('.tm').textContent, /⏱ перевод \d+\.\d с/);
+  assert.equal(JSON.parse(w.localStorage.getItem('st-lines'))[0].ru, 'RU(2)', 'перевод сохранён');
+  // «Копировать» несёт и перевод
+  let copied = ''; Object.defineProperty(w.navigator, 'clipboard', { value: { writeText: async (t) => { copied = t; } }, configurable: true });
+  $('#copy').click(); await sleep(5); assert.match(copied, /שלום לכולם\n\s+RU\(2\)/);
+  assert.deepEqual(errs, [], 'ошибки страницы: ' + errs.join('\n'));
+}
+
+console.log('app-mt: все проверки прошли');
+process.exit(0);

@@ -1,0 +1,212 @@
+// Перевод иврит → русский прямо на телефоне, без сети: Hy-MT3 1.8B Q4 (файл GGUF из «Файлов» айфона) на wllama 4.1.0.
+// Загрузка — ровно как кнопка «с паузой перед стартом» на offline-test.html (версия «20 дек, 01:30», 8 из 9 удачных):
+// синхронное чтение файла в воркере движка, 3 с паузы, когда файл дочитан, один поток, n_ctx 256.
+// Каждый шаг пишется в журнал ДО начала: если iOS убьёт вкладку, после перезагрузки видно, где, и загрузка повторяется сама.
+import { createJournal, isNoise } from './journal.mjs';
+import { hyPrompt, cleanOut } from './prompts.mjs';
+
+export const PARAMS = { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 1 };
+export const ENGINE = 'index-read-pause.js';
+export const MAX_TRIES = 3; // столько обрывов загрузки подряд — дальше только по кнопке
+export const MAX_WORDS = 25; // длинную строку переводим кусками: контекст модели 256 токенов
+const RUN_LOAD = 'Загрузка перевода', RUN_WORK = 'Перевод';
+const K = { log: 'mt.journal.v1', run: 'mt.run.v1', tries: 'mt.tries', stored: 'mt.stored' };
+const DB = 'perevodchik-mt', STORE = 'f', KEY = 'gguf';
+
+// ---------- IndexedDB: файл модели лежит в телефоне, чтобы после обрыва загрузить его снова без выбора ----------
+function openDb(idb) {
+  return new Promise((ok, no) => {
+    const r = idb.open(DB, 1);
+    r.onupgradeneeded = () => r.result.createObjectStore(STORE);
+    r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error);
+  });
+}
+async function dbDo(idb, mode, fn) {
+  const db = await openDb(idb);
+  try {
+    return await new Promise((ok, no) => {
+      const tx = db.transaction(STORE, mode); const st = tx.objectStore(STORE); let res;
+      const r = fn(st); if (r) r.onsuccess = () => { res = r.result; };
+      tx.oncomplete = () => ok(res); tx.onerror = () => no(tx.error); tx.onabort = () => no(tx.error || new Error('отменено'));
+    });
+  } finally { db.close(); }
+}
+
+export function splitWords(text, max = MAX_WORDS) {
+  const w = String(text).trim().split(/\s+/).filter(Boolean); const out = [];
+  for (let i = 0; i < w.length; i += max) out.push(w.slice(i, i + max).join(' '));
+  return out;
+}
+
+// ui: { status(text, kind), err(step, msg), extra() → текст для журнала (журнал ошибок приложения) }
+// env: { storage, idb, importEngine(url), now, setTimeout } — подменяется в тестах
+export function createMt(ver, ui, env = {}) {
+  const ls = env.storage || globalThis.localStorage;
+  const idb = 'idb' in env ? env.idb : globalThis.indexedDB;
+  const importEngine = env.importEngine || ((u) => import(u));
+  const J = createJournal(ls, env.now, { log: K.log, run: K.run });
+  const get = (k) => { try { return ls.getItem(k); } catch { return null; } };
+  const set = (k, v) => { try { ls.setItem(k, v); } catch {} };
+  let wll = null, state = 'none', loading = null, heartbeat = null, workRun = false;
+  let chain = Promise.resolve(), lineNo = 0, queued = 0;
+  const status = (t, kind) => { try { ui.status(t, kind); } catch {} };
+  const beat = (on) => { clearInterval(heartbeat); heartbeat = on ? setInterval(() => J.alive(document.visibilityState === 'visible'), 2000) : null; };
+
+  async function envInfo() {
+    const e = {}; const ua = navigator.userAgent || '';
+    const m = ua.match(/OS (\d+)_(\d+)/); if (m) e.ios = m[1] + '.' + m[2];
+    const v = ua.match(/Version\/([\d.]+)/); if (v) e.safari = v[1];
+    e.homeScreen = !!(navigator.standalone || (globalThis.matchMedia && matchMedia('(display-mode: standalone)').matches));
+    try { const q = await navigator.storage.estimate(); e.storageMB = Math.round(q.usage / 1048576); } catch {}
+    return e;
+  }
+
+  async function stored() { // { file, name, size } или null
+    if (!idb) return null;
+    try { const v = await dbDo(idb, 'readonly', (st) => st.get(KEY)); return v && v.file && v.file.size ? v : null; } catch (e) { J.error('Не прочитала модель из памяти телефона', String(e && e.message || e)); return null; }
+  }
+
+  function logger() {
+    let n = 0;
+    const pass = (kind) => (...a) => {
+      const t = a.map((x) => typeof x === 'string' ? x : (x && x.message) || JSON.stringify(x)).join(' ').trim();
+      if (!t || n > 400) return;
+      if (kind !== 'error' && isNoise({ s: 'движок', i: t })) return;
+      n++;
+      const pm = t.match(/^\[pause\] (.*)$/);
+      if (pm) { const x = pm[1], k = x.indexOf(': '); if (/^Пауза окончена/.test(x)) J.step('Пауза окончена', (k > 0 ? x.slice(k + 2) + '; ' : '') + 'движок создаёт контекст'); else if (/^Файл дочитан/.test(x)) { J.step(x); status('Перевод: файл прочитан, пауза 3 с…', 'busy'); } else J.note('Пауза', x); return; }
+      if (kind === 'error') J.error('движок', t); else J.note('движок', t);
+    };
+    return { debug: pass('log'), log: pass('log'), warn: pass('warn'), error: pass('error') };
+  }
+
+  async function load(file, source) {
+    const e = await envInfo();
+    J.startRun(RUN_LOAD, Object.assign({ version: ver, source, file: file.name, fileMB: Math.round(file.size / 1048576), try: (+get(K.tries) || 0) + 1 }, e));
+    beat(true);
+    const t0 = performance.now();
+    J.step('Загружаю движок wllama 4.1.0', ENGINE + ', пауза 3 с, когда файл дочитан');
+    status('Перевод: загружаю движок…', 'busy');
+    globalThis.LAB_READ = { sync: true, pauseAtEndMs: 3000, pingUrl: new URL('pause-ping.txt', import.meta.url).href };
+    const base = new URL('../vendor/wllama-4.1.0/', import.meta.url).href;
+    const { Wllama } = await importEngine(base + ENGINE + '?v=' + encodeURIComponent(ver));
+    wll = new Wllama({ default: base + 'wllama.wasm' }, { logger: logger() });
+    wll.setCompat({ wasm: base + 'compat/wllama.wasm' });
+    J.step('Гружу модель в движок', 'на процессор, ' + Math.round(file.size / 1048576) + ' МБ, ' + JSON.stringify(PARAMS));
+    status('Перевод: читаю модель (' + Math.round(file.size / 1048576) + ' МБ)…', 'busy');
+    await wll.loadModel([file], Object.assign({ log_level: 2 }, PARAMS));
+    const sec = (performance.now() - t0) / 1000;
+    J.step('Модель загружена', sec.toFixed(1) + ' с');
+    J.finish({ loadSec: Math.round(sec), source });
+    set(K.tries, '0');
+    J.startRun(RUN_WORK, { version: ver }); workRun = true; // обрыв во время перевода тоже будет виден
+    return sec;
+  }
+
+  // Запуск загрузки. file — только что выбранный файл (тогда он сначала сохраняется в телефоне), иначе — из памяти телефона.
+  function start(file) {
+    if (loading) return loading;
+    loading = (async () => {
+      state = 'loading';
+      let src = file, source = 'выбранный файл';
+      if (file) {
+        if (idb) {
+          J.note('Выбран файл модели', file.name + ', ' + Math.round(file.size / 1048576) + ' МБ');
+          status('Перевод: сохраняю модель в телефоне (один раз)…', 'busy');
+          const t0 = performance.now();
+          try { await dbDo(idb, 'readwrite', (st) => st.put({ file, name: file.name, size: file.size, savedAt: Date.now() }, KEY)); set(K.stored, file.name); J.note('Модель сохранена в телефоне', ((performance.now() - t0) / 1000).toFixed(1) + ' с; после обрыва загрузится сама'); }
+          catch (e) { J.error('Не сохранила модель в телефоне', String(e && e.message || e) + '; после обрыва файл придётся выбрать снова'); }
+        }
+      } else {
+        const s = await stored();
+        if (!s) { state = 'none'; set(K.stored, ''); status('', ''); return false; }
+        src = s.file instanceof File ? s.file : new File([s.file], s.name || 'model.gguf'); source = 'память телефона';
+      }
+      try {
+        const sec = await load(src, source);
+        state = 'ready'; status('Перевод готов ✓ (загрузка ' + Math.round(sec) + ' с). Работает без сети.', 'ok');
+        return true;
+      } catch (e) {
+        const msg = String(e && e.message || e);
+        J.error('Загрузка перевода не удалась', msg); J.finish({ error: msg }); beat(false);
+        try { ui.err('Перевод', msg); } catch {}
+        try { wll && wll.exit(); } catch {} wll = null;
+        state = 'failed'; status('Перевод не загрузился: ' + msg + '. Нажми «Загрузить перевод».', 'bad');
+        return false;
+      }
+    })().finally(() => { loading = null; });
+    return loading;
+  }
+
+  // При открытии: был ли обрыв; если модель в телефоне — грузим сами (после обрыва — не больше MAX_TRIES раз подряд).
+  async function boot() {
+    const c = J.interrupted();
+    let tries = +get(K.tries) || 0;
+    if (c) {
+      J.acknowledge();
+      if (c.candidate === RUN_LOAD) { tries++; set(K.tries, String(tries)); }
+      try { ui.err('Перевод', 'вкладка оборвалась на шаге «' + c.stage + '»' + (c.candidate === RUN_WORK ? ' (во время перевода)' : ' (при загрузке, ' + tries + '-й раз подряд)')); } catch {}
+    }
+    J.note('Приложение открыто', 'версия ' + ver);
+    const s = await stored();
+    if (!s) { state = 'none'; if (c && c.candidate === RUN_LOAD) status('Загрузка перевода оборвалась. Выбери файл модели ещё раз.', 'bad'); return false; }
+    if (tries >= MAX_TRIES) { state = 'failed'; status('Загрузка перевода обрывалась ' + tries + ' раза подряд. Нажми «Загрузить перевод», чтобы попробовать ещё.', 'bad'); return false; }
+    if (c && c.candidate === RUN_LOAD) J.note('Повторяю загрузку сама', 'попытка ' + (tries + 1) + ' из ' + MAX_TRIES);
+    return start(null);
+  }
+
+  // Перевод строки: по очереди, по одной; ждёт загрузку, если она идёт. null — перевода нет.
+  function translate(he) {
+    const id = ++lineNo, t0 = performance.now(); queued++;
+    const p = chain.then(async () => {
+      if (loading) await loading;
+      if (state !== 'ready' || !wll) return null;
+      const wait = performance.now() - t0;
+      J.step('Перевожу строку ' + id, he);
+      const t1 = performance.now(); const outs = [];
+      for (const part of splitWords(he)) {
+        const r = await wll.createChatCompletion({ messages: [{ role: 'user', content: hyPrompt(part) }], max_tokens: 128, temperature: 0 });
+        outs.push(cleanOut(r && r.choices && r.choices[0] && r.choices[0].message && r.choices[0].message.content || ''));
+      }
+      const ms = performance.now() - t1, ru = outs.join(' ').trim();
+      J.note('Строка ' + id, (ms / 1000).toFixed(1) + ' с перевод, ' + (wait / 1000).toFixed(1) + ' с ждала очереди | ' + ru);
+      return { ru, ms, waitMs: wait };
+    }).catch((e) => { const msg = String(e && e.message || e); J.error('Перевод строки ' + id + ' не удался', msg); try { ui.err('Перевод', msg); } catch {} return { ru: '', error: msg }; })
+      .finally(() => { queued--; });
+    chain = p;
+    return p;
+  }
+
+  async function share() {
+    const e = await envInfo().catch(() => ({}));
+    const head = 'Журнал переводчика, версия ' + ver + ', ' + new Date().toLocaleString('ru-RU') + '\n' + JSON.stringify(e);
+    const full = head + '\n\n— Перевод (Hy-MT3) —\n' + J.text() + '\n\n— Распознавание и ошибки приложения —\n' + ((ui.extra && ui.extra()) || 'ошибок нет');
+    try {
+      const f = new File([full], 'zhurnal-perevodchika.txt', { type: 'text/plain' });
+      if (navigator.share && navigator.canShare && navigator.canShare({ files: [f] })) { await navigator.share({ files: [f] }); return 'shared'; }
+    } catch (err) { if (err && err.name === 'AbortError') return 'cancel'; }
+    try { await navigator.clipboard.writeText(full); return 'copied'; } catch {}
+    return full;
+  }
+
+  async function forget() {
+    if (idb) { try { await dbDo(idb, 'readwrite', (st) => st.delete(KEY)); } catch {} }
+    set(K.stored, ''); set(K.tries, '0'); J.note('Модель удалена из памяти телефона');
+  }
+
+  // Уход со страницы: закрываем воркер движка сразу (exit() в wllama 4.1.0 доходит до terminate() синхронно)
+  // и отмечаем, что это не обрыв.
+  function onHide(persisted) {
+    J.note('Страница скрывается', 'persisted=' + persisted);
+    if (workRun) { J.finish({ closed: true }); workRun = false; }
+    else if (state === 'loading') J.finish({ closed: 'во время загрузки' });
+    beat(false);
+    if (wll) { try { wll.exit(); } catch {} wll = null; state = 'none'; }
+  }
+
+  return {
+    boot, start, translate, share, forget, onHide, stored,
+    get state() { return state; }, get loading() { return loading; }, get queued() { return queued; },
+    hasStored: () => !!get(K.stored), journal: J,
+  };
+}
