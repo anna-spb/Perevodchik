@@ -84,4 +84,15 @@ for (const already of [false, true]) {
   if (!already) assert.equal(reloads, 1, 'старая копия: перезагрузка');
   else { assert.equal(reloads, 0, 'не зацикливается'); assert.match(d3.window.document.querySelector('#st').textContent, /Открылась старая версия.*99 дек, 99:99.*Закрой вкладку/); }
 }
+// После обрыва загрузки: кнопка «Загрузить перевод» с обратным отсчётом, нажатие до срока ничего не делает
+{
+  const started = [];
+  const failedMt = { state: 'failed', loading: null, queued: 0, retryAt: Date.now() + 2500, hasStored: () => true, boot: async () => false, onHide() {}, start: async () => { started.push(1); return false; } };
+  const d4 = new JSDOM(html, { url: 'https://anna-spb.github.io/Perevodchik/', runScripts: 'dangerously', pretendToBeVisual: true, virtualConsole: vc, beforeParse(w4) { w4.__mtImport = async () => ({ createMt: () => failedMt }); w4.Worker = class { postMessage() {} terminate() {} }; } });
+  await sleep(60); const b = d4.window.document.querySelector('#mtload');
+  assert.notEqual(b.style.display, 'none'); assert.equal(b.disabled, true); assert.match(b.textContent, /Загрузить перевод \(через [23] с\)/);
+  b.disabled = false; b.click(); await sleep(10); assert.equal(started.length, 0, 'до срока не грузит');
+  await sleep(2800); assert.equal(b.disabled, false); assert.equal(b.textContent, 'Загрузить перевод');
+  b.click(); await sleep(10); assert.equal(started.length, 1, 'после срока грузит');
+}
 console.log('appsim-stream: all checks passed'); process.exit(0);

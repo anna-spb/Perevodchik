@@ -3,7 +3,7 @@
 import { JSDOM, VirtualConsole } from 'jsdom';
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
-import { createMt, splitWords, PARAMS, ENGINE, MAX_TRIES } from '../offline/mt.mjs';
+import { createMt, splitWords, PARAMS, ENGINE, RETRY_WAIT_MS } from '../offline/mt.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 class MemStore { constructor() { this.m = new Map(); } getItem(k) { return this.m.has(k) ? this.m.get(k) : null; } setItem(k, v) { this.m.set(k, String(v)); } removeItem(k) { this.m.delete(k); } }
@@ -89,22 +89,22 @@ assert.equal(splitWords(Array(60).fill('מילה').join(' ')).length, 5, 'по 1
   again.onHide(false);
 }
 
-// 3. Вкладка умерла при загрузке: при следующем открытии загрузка повторяется сама, не больше MAX_TRIES раз подряд
+// 3. Вкладка умерла при загрузке: при следующем открытии сама НЕ повторяет (повтор сразу после обрыва падал 3 из 3),
+// кнопка оживает через RETRY_WAIT_MS после обрыва; по кнопке грузит, удачная загрузка сбрасывает счётчик
 {
   const store = new MemStore(), idb = fakeIdb();
   const first = createMt('v', ui, { storage: store, idb, importEngine: fakeEngine({ hang: true }).importEngine });
   first.start(model()); await sleep(30); // «вкладка умерла» на шаге загрузки
-  assert.match(first.journal.interrupted().stage, /Пауза окончена/);
-  for (let i = 1; i <= MAX_TRIES; i++) {
-    const mt = createMt('v', ui, { storage: store, idb, importEngine: fakeEngine({ hang: true }).importEngine });
-    statusLog.length = 0; mt.boot(); await sleep(30);
-    if (i < MAX_TRIES) { assert.equal(mt.state, 'loading', 'повтор ' + i); assert.match(mt.journal.text(), new RegExp('Повторяю загрузку сама \\| попытка ' + (i + 1))); }
-    else { assert.equal(mt.state, 'failed'); assert.match(statusLog.at(-1)[0], /сейчас оборвалась 3 раза подряд/); }
-    assert.ok(statusLog.some(([a, b]) => a === 'ERR' && /оборвалась на шаге/.test(b)), 'обрыв в журнале ошибок');
-  }
-  // по кнопке — снова пробует, и удачная загрузка сбрасывает счётчик
-  const mt = createMt('v', ui, { storage: store, idb, importEngine: fakeEngine().importEngine });
-  await mt.boot(); assert.equal(mt.state, 'failed'); assert.equal(await mt.start(null), true); assert.equal(mt.state, 'ready');
+  const died = first.journal.interrupted(); assert.match(died.stage, /Пауза окончена/);
+  let t = Date.now();
+  const mt = createMt('v', ui, { storage: store, idb, importEngine: fakeEngine().importEngine, now: () => t });
+  statusLog.length = 0; assert.equal(await mt.boot(), false);
+  assert.equal(mt.state, 'failed', 'сама не грузит'); assert.ok(!/Повторяю загрузку сама/.test(mt.journal.text()));
+  assert.match(mt.journal.text(), /Сама не повторяю \| загрузка оборвалась \(1-й раз подряд\); кнопка «Загрузить перевод» оживёт через (29|30) с/);
+  assert.equal(mt.retryAt, died.alive + RETRY_WAIT_MS, 'кнопка оживает через 30 с после обрыва');
+  assert.match(statusLog.at(-1)[0], /оборвалась\. Подожди, пока кнопка/);
+  assert.ok(statusLog.some(([a, b]) => a === 'ERR' && /оборвалась на шаге/.test(b)), 'обрыв в журнале ошибок');
+  assert.equal(await mt.start(null), true); assert.equal(mt.state, 'ready');
   assert.equal(store.getItem('mt.tries'), '0'); mt.onHide(false);
 }
 
@@ -136,11 +136,13 @@ assert.equal(splitWords(Array(60).fill('מילה').join(' ')).length, 5, 'по 1
   assert.deepEqual(statusLog.at(-1), ['В прошлые разы загрузка перевода обрывалась. Нажми «Загрузить перевод», когда будешь готова.', ''], 'без красного');
   assert.match(b.journal.text(), /Счётчик обрывов сброшен \| открыто не сразу после падения/);
   assert.equal(await b.start(null), true, 'по кнопке грузится'); b.onHide(false);
-  // новая версия после свежего падения с большим счётчиком: счёт с нуля, автоповтор идёт
+  // новая версия после свежего падения с большим счётчиком: счёт с нуля, но сама не повторяет — кнопка через 30 с
   const c = createMt('v1', ui, { storage: store, idb, importEngine: fakeEngine({ hang: true }).importEngine, now: () => clock });
   c.start(null); await sleep(30); store.setItem('mt.tries', '7');
   const eng2 = fakeEngine(); const d = createMt('v2', ui, { storage: store, idb, importEngine: eng2.importEngine, now: () => clock + 5000 });
-  assert.equal(await d.boot(), true); assert.equal(store.getItem('mt.tries'), '0', 'удачная загрузка'); assert.match(d.journal.text(), /новая версия v2/); d.onHide(false);
+  assert.equal(await d.boot(), false); assert.equal(eng2.seen.urls.length, 0, 'сама не грузит'); assert.match(d.journal.text(), /новая версия v2/);
+  assert.match(d.journal.text(), /Сама не повторяю \| загрузка оборвалась \(1-й раз подряд\)/, 'счёт с нуля');
+  assert.equal(await d.start(null), true); assert.equal(store.getItem('mt.tries'), '0', 'удачная загрузка'); d.onHide(false);
 }
 
 // 4. Ошибка загрузки (не обрыв): видно сообщение, перевода нет, строки не ждут вечно

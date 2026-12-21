@@ -7,7 +7,8 @@ import { hyPrompt, cleanOut } from './prompts.mjs';
 
 export const PARAMS = { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 1 };
 export const ENGINE = 'index-read-pause.js';
-export const MAX_TRIES = 3; // столько обрывов загрузки подряд — дальше только по кнопке
+export const MAX_TRIES = 3; // счётчик обрывов загрузки подряд (для журнала)
+export const RETRY_WAIT_MS = 30 * 1000; // после обрыва — не сама и не сразу: кнопка оживает через 30 с, пока iOS возвращает память
 export const MAX_WORDS = 12; // длинную строку переводим кусками по ≤12 слов и показываем по мере готовности
 export const RUN_LOAD = 'Загрузка перевода', RUN_WORK = 'Перевод', RUN_ASR = 'Запуск распознавания';
 const K = { log: 'mt.journal.v1', run: 'mt.run.v1', tries: 'mt.tries', stored: 'mt.stored', ver: 'mt.ver' };
@@ -49,7 +50,7 @@ export function createMt(ver, ui, env = {}) {
   const J = createJournal(ls, env.now, { log: K.log, run: K.run });
   const get = (k) => { try { return ls.getItem(k); } catch { return null; } };
   const set = (k, v) => { try { ls.setItem(k, v); } catch {} };
-  let wll = null, state = 'none', loading = null, heartbeat = null, workRun = false;
+  let wll = null, state = 'none', loading = null, heartbeat = null, workRun = false, retryAt = 0;
   let chain = Promise.resolve(), lineNo = 0, queued = 0;
   const status = (t, kind) => { try { ui.status(t, kind); } catch {} };
   // обрыв прошлого раза смотрим сразу при создании, до любых новых шагов (шаги распознавания пишутся раньше загрузки перевода)
@@ -167,14 +168,17 @@ export function createMt(ver, ui, env = {}) {
     if (!s) { state = 'none'; if (fresh && c.candidate === RUN_LOAD) status('Загрузка перевода оборвалась. Выбери файл модели ещё раз.', 'bad'); return false; }
     // упало, когда перевод уже был в памяти (распознавание, «Слушать», перевод строки): сама не гружу, иначе упадёт по кругу
     if (fresh && c.candidate === RUN_WORK) {
-      state = 'failed'; J.note('Перевод сама не гружу', 'только что упало на шаге «' + c.stage + '», когда перевод уже был загружен');
+      state = 'failed'; retryAt = (c.alive || c.stageAt || now) + RETRY_WAIT_MS; J.note('Перевод сама не гружу', 'только что упало на шаге «' + c.stage + '», когда перевод уже был загружен');
       status('Только что приложение упало на шаге «' + c.stage + '». Перевод сама не гружу: нажми «Загрузить перевод».', 'bad');
       return false;
     }
+    // Только что упало на загрузке. Сразу повторять нельзя: 21 дек автоповторы через 8–10 с после обрыва падали 3 из 3,
+    // память прошлой вкладки ещё не вернулась. Повтор только по кнопке и не раньше RETRY_WAIT_MS после обрыва.
     if (fresh && c.candidate === RUN_LOAD) {
-      if (tries >= MAX_TRIES) { state = 'failed'; status('Загрузка перевода сейчас оборвалась ' + tries + ' раза подряд. Нажми «Загрузить перевод», чтобы попробовать ещё.', 'bad'); return false; }
-      J.note('Повторяю загрузку сама', 'попытка ' + (tries + 1) + ' из ' + MAX_TRIES);
-      return start(null);
+      state = 'failed'; retryAt = (c.alive || c.stageAt || now) + RETRY_WAIT_MS;
+      J.note('Сама не повторяю', 'загрузка оборвалась (' + tries + '-й раз подряд); кнопка «Загрузить перевод» оживёт через ' + Math.max(0, Math.ceil((retryAt - now) / 1000)) + ' с');
+      status('Загрузка перевода оборвалась. Подожди, пока кнопка «Загрузить перевод» оживёт, и нажми её.', 'bad');
+      return false;
     }
     if (hadFailures) { // открыла заново после прошлых падений: не гружу сама, чтобы она решала, когда
       state = 'failed'; J.note('Перевод сама не гружу', 'в прошлые разы загрузка обрывалась; жду кнопку');
@@ -238,6 +242,7 @@ export function createMt(ver, ui, env = {}) {
 
   return {
     boot, start, translate, share, forget, onHide, stored,
+    get retryAt() { return retryAt; },
     get state() { return state; }, get loading() { return loading; }, get queued() { return queued; },
     hasStored: () => !!get(K.stored), journal: J,
     // шаги распознавания и микрофона пишутся в тот же журнал, до начала шага: обрыв на них тоже виден

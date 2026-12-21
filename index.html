@@ -79,7 +79,7 @@ details{font-size:15px}
 <script>
 {
 // Hebrew speech recognition on the phone itself (asr-worker.js). Nothing is sent anywhere.
-const VER = '21 дек, 10:16';
+const VER = '21 дек, 12:54';
 const $ = s => document.querySelector(s);
 $('#ver').textContent = VER;
 // После падения вкладки Safari может открыть старую копию страницы. Сверяю с version.txt на сайте и, если версия новее,
@@ -342,8 +342,16 @@ function mtShow(t, kind) {
   const s = $('#mtst'); s.textContent = t || ''; s.className = kind || '';
   const st = mt ? mt.state : 'none', has = mt && mt.hasStored();
   $('#mtload').style.display = (has && (st === 'failed' || st === 'none')) ? '' : 'none';
-  $('#mtload').disabled = st === 'loading';
+  retryTick();
   $('#mtpick').style.display = st === 'ready' || st === 'loading' ? 'none' : '';
+}
+// После обрыва кнопка «Загрузить перевод» молчит 30 с с обратным отсчётом: повтор сразу после падения падает.
+let retryTimer = null;
+function retryTick() {
+  const b = $('#mtload'), ms = mt && mt.retryAt ? mt.retryAt - Date.now() : 0, left = Math.ceil(ms / 1000), loadingNow = mt && mt.state === 'loading';
+  b.disabled = loadingNow || left > 0;
+  b.textContent = left > 0 && !loadingNow ? 'Загрузить перевод (через ' + left + ' с)' : 'Загрузить перевод';
+  clearTimeout(retryTimer); retryTimer = left > 0 && !loadingNow ? setTimeout(retryTick, ((ms - 1) % 1000) + 5) : null; // следующий тик — на смене секунды
 }
 // Распознавание должно лежать в телефоне ДО того, как перевод займёт 1,3 ГБ: скачивание поверх перевода роняет вкладку.
 const ASR_CACHE = 'perevodchik-ivrit-zipformer-v1', ASR_FILES = ['tokens.txt', 'decoder.int8.onnx', 'joiner.int8.onnx', 'encoder.int8.onnx'];
@@ -428,7 +436,7 @@ const mtReady = verCheck.then(() => mtImport('./offline/mt.mjs?v=' + encodeURICo
   window.addEventListener('pageshow', e => { if (e.persisted) location.reload(); }); // из кэша «Назад»: движок уже закрыт, грузим заново
   const afterMt = () => { mtShow($('#mtst').textContent, $('#mtst').className); asrAfterMt(); };
   $('#mtfile').onchange = () => { const f = $('#mtfile').files[0]; $('#mtfile').value = ''; if (!f) return; mtShow('Перевод: начинаю…', 'busy'); mt.start(f).then(afterMt); mtShow($('#mtst').textContent, 'busy'); };
-  $('#mtload').onclick = () => { mtShow('Перевод: загружаю из памяти телефона…', 'busy'); mt.start(null).then(afterMt); mtShow($('#mtst').textContent, 'busy'); };
+  $('#mtload').onclick = () => { if (mt.retryAt > Date.now() || mt.state === 'loading') return; mtShow('Перевод: загружаю из памяти телефона…', 'busy'); mt.start(null).then(afterMt); mtShow($('#mtst').textContent, 'busy'); };
   $('#mtshare').onclick = async () => { const r = await mt.share(); if (r === 'copied') say('Журнал скопирован, вставь его в чат.'); else if (typeof r === 'string' && r.length > 20) { $('#errtext').textContent = r; $('#errlog').open = true; say('Не получилось поделиться: журнал открыт ниже, скопируй его.'); } };
   $('#mtdel').onclick = async () => { const b = $('#mtdel'); if (b.dataset.a !== '1') { b.dataset.a = '1'; b.textContent = 'Точно удалить модель?'; setTimeout(() => { b.dataset.a = ''; b.textContent = 'Удалить модель перевода из телефона'; }, 3000); return; } b.dataset.a = ''; b.textContent = 'Удалить модель перевода из телефона'; await mt.forget(); mtShow(mt.state === 'ready' ? 'Модель удалена из памяти телефона; до закрытия перевод ещё работает.' : 'Модель удалена из памяти телефона.', ''); };
   mtShow('', '');
