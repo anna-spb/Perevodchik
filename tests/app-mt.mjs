@@ -43,10 +43,10 @@ function fakeEngine(opts = {}) {
         if (opts.hang) return new Promise(() => {});
         if (opts.fail) throw new Error('memory');
       }
-      async createChatCompletion(req) { const t = req.messages[0].content; seen.prompts.push(t); return { choices: [{ message: { content: '<think></think>RU(' + t.split('\n\n')[1].split(' ').length + ')' } }] }; }
+      async createChatCompletion(req) { const t = req.messages[0].content; seen.prompts.push(t); seen.maxTokens = req.max_tokens; return { choices: [{ message: { content: '<think></think>RU(' + t.split('\n\n')[1].split(' ').length + ')' } }], timings: opts.timings }; }
       exit() { seen.exits++; return Promise.resolve(); }
     }
-    return { Wllama };
+    return { Wllama, isSupportRelaxedSIMD: () => !!opts.relaxed, isSupportJSPI: () => false, isSupportMultiThread: async () => !!opts.shared };
   };
   return { seen, importEngine };
 }
@@ -67,7 +67,7 @@ assert.equal(splitWords(Array(60).fill('מילה').join(' ')).length, 5, 'по 1
   assert.match(eng.seen.urls[0], new RegExp('/vendor/wllama-4\\.1\\.0/' + ENGINE.replace('.', '\\.') + '\\?v=21'));
   assert.equal(eng.seen.read.sync, true); assert.equal(eng.seen.read.pauseAtEndMs, 3000); assert.match(eng.seen.read.pingUrl, /offline\/pause-ping\.txt$/);
   assert.deepEqual(eng.seen.loads[0].p, Object.assign({ log_level: 2 }, PARAMS));
-  assert.deepEqual(PARAMS, { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 1 }, 'параметры как в 01:30');
+  assert.deepEqual(PARAMS, { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 1, n_parallel: 1 }, 'параметры как в 01:30');
   assert.match(eng.seen.compat.wasm, /compat\/wllama\.wasm$/);
   assert.equal(idb.data.get('gguf').name, 'Hy-MT3-1.8B-Q4_K_M.gguf', 'файл лёг в телефон');
   const text = mt.journal.text();
@@ -143,6 +143,27 @@ assert.equal(splitWords(Array(60).fill('מילה').join(' ')).length, 5, 'по 1
   assert.equal(await d.boot(), false); assert.equal(eng2.seen.urls.length, 0, 'сама не грузит'); assert.match(d.journal.text(), /новая версия v2/);
   assert.match(d.journal.text(), /Сама не повторяю \| загрузка оборвалась \(1-й раз подряд\)/, 'счёт с нуля');
   assert.equal(await d.start(null), true); assert.equal(store.getItem('mt.tries'), '0', 'удачная загрузка'); d.onHide(false);
+}
+
+// 3г. Настройки: потоки, сборка движка, предел длины ответа; время промпта и генерации в журнале
+{
+  let o = { threads: 2, wasm: 'main', capTokens: true };
+  const eng = fakeEngine({ relaxed: false, shared: false, timings: { cache_n: 12, prompt_n: 20, prompt_ms: 700, predicted_n: 8, predicted_ms: 4000 } });
+  const mt = createMt('v', ui, { storage: new MemStore(), idb: fakeIdb(), importEngine: eng.importEngine, opts: () => o });
+  assert.equal(await mt.start(model()), true);
+  assert.equal(eng.seen.loads[0].p.n_threads, 2, 'потоки заданы явно'); assert.equal(eng.seen.loads[0].p.n_parallel, 1);
+  assert.match(eng.seen.compat.wasm, /compat\/wllama\.wasm$/, 'relaxed SIMD нет — остаётся compat');
+  const j = mt.journal.text();
+  assert.match(j, /Движок перевода \| сборка compat — основную просили, но relaxed SIMD в этом Safari нет; потоков 2 — НЕ получится: страница не изолирована/);
+  assert.match(j, /"relaxedSIMD":false,"JSPI":false/);
+  const r = await mt.translate('שלום לכולם היום'); assert.equal(r.ru, 'RU(3)'); assert.equal(eng.seen.maxTokens, 24, 'длина ответа ограничена');
+  assert.match(mt.journal.text(), /промпт 20 ток\. \(из кэша 12\) 0\.7 с, ответ 8 ток\. 4\.0 с \(2\.0 ток\/с\)/);
+  mt.onHide(false);
+  o = { threads: 1, wasm: 'main', capTokens: false };
+  const eng2 = fakeEngine({ relaxed: true });
+  const mt2 = createMt('v', ui, { storage: new MemStore(), idb: fakeIdb(), importEngine: eng2.importEngine, opts: () => o });
+  assert.equal(await mt2.start(model()), true); assert.equal(eng2.seen.compat, null, 'relaxed SIMD есть — основная сборка');
+  await mt2.translate('שלום'); assert.equal(eng2.seen.maxTokens, 128); mt2.onHide(false);
 }
 
 // 4. Ошибка загрузки (не обрыв): видно сообщение, перевода нет, строки не ждут вечно

@@ -66,6 +66,11 @@ details{font-size:15px}
       <label><small>Конец фразы: сколько тишины ждать</small>
         <select id="pause"><option value="0.4">0.4 с: быстрее, но фразы рвутся</option><option value="0.6" selected>0.6 с</option><option value="0.9">0.9 с: фразы целее</option></select></label>
       <label style="display:flex;gap:8px;align-items:center"><input id="ns" type="checkbox" style="width:auto;min-height:0"><small>Шумодав iPhone. Убирает фоновый шум, но может глушить дальние голоса.</small></label>
+      <label><small>Потоки перевода (больше — быстрее, но тяжелее для памяти; страница один раз перезагрузится)</small>
+        <select id="mtthreads"><option value="1" selected>1 поток (как было)</option><option value="2">2 потока</option><option value="3">3 потока</option></select></label>
+      <label><small>Сборка движка перевода</small>
+        <select id="mtwasm"><option value="compat" selected>compat (как было)</option><option value="main">основная, если Safari умеет relaxed SIMD</option></select></label>
+      <label style="display:flex;gap:8px;align-items:center"><input id="mtcap" type="checkbox" style="width:auto;min-height:0"><small>Ограничить длину перевода по длине строки (обрывает «досочинение»)</small></label>
       <label style="display:flex;gap:8px;align-items:center"><input id="oldds" type="checkbox" style="width:auto;min-height:0"><small>Старое понижение частоты звука (для сравнения). Выключено: звук идёт в распознавание как есть.</small></label>
       <div class="row"><button id="asrmem">Замер памяти распознавания (4 варианта, ≈1 мин)</button></div>
       <div class="row"><button id="mtshare">Поделиться журналом</button><button id="mtdel">Удалить модель перевода из телефона</button></div>
@@ -79,7 +84,7 @@ details{font-size:15px}
 <script>
 {
 // Hebrew speech recognition on the phone itself (asr-worker.js). Nothing is sent anywhere.
-const VER = '21 дек, 12:54';
+const VER = '21 дек, 13:23';
 const $ = s => document.querySelector(s);
 $('#ver').textContent = VER;
 // После падения вкладки Safari может открыть старую копию страницы. Сверяю с version.txt на сайте и, если версия новее,
@@ -459,9 +464,33 @@ async function asrMemCheck() {
   asrWarm(true); // обычное распознавание обратно, с настройками по умолчанию
 }
 $('#asrmem').onclick = () => { asrMemCheck(); };
+/* ---------- настройки перевода: потоки (нужна изоляция страницы через sw.js), сборка движка, длина ответа ---------- */
+const mtOpts = () => ({ threads: +(ls.get('mt-threads') || 1), wasm: ls.get('mt-wasm') || 'compat', capTokens: ls.get('mt-cap') === '1' });
+$('#mtthreads').value = String(mtOpts().threads); $('#mtwasm').value = mtOpts().wasm; $('#mtcap').checked = mtOpts().capTokens;
+$('#mtwasm').onchange = () => { ls.set('mt-wasm', $('#mtwasm').value); say('Сборка движка сменится при следующей загрузке перевода.'); };
+$('#mtcap').onchange = () => { ls.set('mt-cap', $('#mtcap').checked ? '1' : '0'); say($('#mtcap').checked ? 'Длина перевода ограничена.' : 'Длина перевода без ограничения.'); };
+// Потоки нужны SharedArrayBuffer, а он есть только у изолированной страницы (COOP/COEP). GitHub Pages таких заголовков не даёт,
+// их добавляет наш sw.js, когда включено больше 1 потока. Включение и выключение — с одной перезагрузкой страницы.
+function coiTell(on) {
+  return new Promise(res => {
+    const sw = navigator.serviceWorker; if (!sw) return res(false);
+    sw.ready.then(r => { const ch = new MessageChannel(); ch.port1.onmessage = () => res(true); r.active.postMessage({ coi: on }, [ch.port2]); setTimeout(() => res(false), 3000); }).catch(() => res(false));
+  });
+}
+async function coiSync() {
+  const want = mtOpts().threads > 1, have = !!window.crossOriginIsolated;
+  if (want === have) { sessionStorage.removeItem('coi-reload'); return; }
+  if (sessionStorage.getItem('coi-reload') === String(want)) { if (want) say('Изоляция страницы для потоков не включилась: перевод будет в 1 поток. Пришли журнал.', true); return; }
+  if (await coiTell(want)) { sessionStorage.setItem('coi-reload', String(want)); (window.__reload || (() => location.reload()))(); }
+}
+$('#mtthreads').onchange = async () => {
+  ls.set('mt-threads', $('#mtthreads').value);
+  if (mt && mt.state === 'ready') say('Потоки сменятся после перезагрузки страницы, перевод загрузится заново.');
+  await coiSync();
+};
 const mtImport = window.__mtImport || (u => import(u));
 const mtReady = verCheck.then(() => mtImport('./offline/mt.mjs?v=' + encodeURIComponent(VER))).then(m => {
-  mt = m.createMt(VER, { status: mtShow, err: (step, msg) => logErr(step, 'Hy-MT3', msg), extra: () => 'версия ' + VER + '\n' + (errLines() || 'Ошибок нет.'), beforeLoad: ensureAsr, onPeak: () => { try { asr && asrReady && asr.postMessage({ type: 'heap' }); } catch (_) {} } });
+  mt = m.createMt(VER, { status: mtShow, err: (step, msg) => logErr(step, 'Hy-MT3', msg), extra: () => 'версия ' + VER + '\n' + (errLines() || 'Ошибок нет.'), beforeLoad: ensureAsr, onPeak: () => { try { asr && asrReady && asr.postMessage({ type: 'heap' }); } catch (_) {} } }, { opts: mtOpts });
   window.addEventListener('pagehide', e => mt.onHide(e.persisted));
   window.addEventListener('pageshow', e => { if (e.persisted) location.reload(); }); // из кэша «Назад»: движок уже закрыт, грузим заново
   const afterMt = () => { mtShow($('#mtst').textContent, $('#mtst').className); asrAfterMt(); };
@@ -475,7 +504,7 @@ const mtReady = verCheck.then(() => mtImport('./offline/mt.mjs?v=' + encodeURICo
 // распознавание запускаем после перевода, чтобы два движка не набирали память одновременно; и только из телефона, без скачивания
 async function asrAfterMt() { if (!asrReady && !asrInit && (await asrCached())) asrWarm(true); }
 mtReady.finally(asrAfterMt);
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(() => coiSync()).catch(() => {});
 window.__t = { get mt() { return mt; }, mtReady, onAsr, get partial() { return partial; }, get lines() { return lines; }, start, stop };
 }
 </script>

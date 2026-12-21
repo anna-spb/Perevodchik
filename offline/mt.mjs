@@ -3,9 +3,10 @@
 // синхронное чтение файла в воркере движка, 3 с паузы, когда файл дочитан, один поток, n_ctx 256.
 // Каждый шаг пишется в журнал ДО начала: если iOS убьёт вкладку, после перезагрузки видно, где, и загрузка повторяется сама.
 import { createJournal, isNoise } from './journal.mjs';
-import { hyPrompt, cleanOut } from './prompts.mjs';
+import { hyPrompt, cleanOut, maxTokensFor } from './prompts.mjs';
 
-export const PARAMS = { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 1 };
+const safe = (f) => { try { return f(); } catch { return '?'; } };
+export const PARAMS = { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, warmup: false, n_threads: 1, n_parallel: 1 }; // n_parallel 1: один слот (wllama по умолчанию 4), префикс промпта переиспользуется
 export const ENGINE = 'index-read-pause.js';
 export const MAX_TRIES = 3; // счётчик обрывов загрузки подряд (для журнала)
 export const RETRY_WAIT_MS = 30 * 1000; // после обрыва — не сама и не сразу: кнопка оживает через 30 с, пока iOS возвращает память
@@ -94,12 +95,21 @@ export function createMt(ver, ui, env = {}) {
     status('Перевод: загружаю движок…', 'busy');
     globalThis.LAB_READ = { sync: true, pauseAtEndMs: 3000, pingUrl: new URL('pause-ping.txt', import.meta.url).href };
     const base = new URL('../vendor/wllama-4.1.0/', import.meta.url).href;
-    const { Wllama } = await importEngine(base + ENGINE + '?v=' + encodeURIComponent(ver));
+    const E = await importEngine(base + ENGINE + '?v=' + encodeURIComponent(ver)), { Wllama } = E;
+    // Настройки из «Настроек» (по умолчанию как раньше): потоки перевода и сборка движка
+    const o = (env.opts && env.opts()) || {}, threads = Math.max(1, Math.min(4, +o.threads || 1));
+    const feat = { relaxedSIMD: safe(() => E.isSupportRelaxedSIMD()), JSPI: safe(() => E.isSupportJSPI()), isolated: !!globalThis.crossOriginIsolated,
+      sharedMemory: E.isSupportMultiThread ? await E.isSupportMultiThread().catch(() => false) : '?', cores: (globalThis.navigator && navigator.hardwareConcurrency) || '?' };
+    const main = o.wasm === 'main' && feat.relaxedSIMD === true;
     wll = new Wllama({ default: base + 'wllama.wasm' }, { logger: logger() });
-    wll.setCompat({ wasm: base + 'compat/wllama.wasm' });
-    J.step('Гружу модель в движок', 'на процессор, ' + Math.round(file.size / 1048576) + ' МБ, ' + JSON.stringify(PARAMS));
+    if (main) wll.setCompat(null); else wll.setCompat({ wasm: base + 'compat/wllama.wasm' });
+    const params = Object.assign({}, PARAMS, { n_threads: threads });
+    J.note('Движок перевода', (main ? 'основная сборка (relaxed SIMD)' : 'сборка compat' + (o.wasm === 'main' ? ' — основную просили, но relaxed SIMD в этом Safari нет' : '')) + '; потоков ' + threads
+      + (threads > 1 && !(feat.isolated && feat.sharedMemory === true) ? ' — НЕ получится: страница не изолирована (crossOriginIsolated ' + feat.isolated + '), будет 1' : '')
+      + '; ' + JSON.stringify(feat) + (o.capTokens ? '; длина ответа ограничена по длине строки' : ''));
+    J.step('Гружу модель в движок', 'на процессор, ' + Math.round(file.size / 1048576) + ' МБ, ' + JSON.stringify(params));
     status('Перевод: читаю модель (' + Math.round(file.size / 1048576) + ' МБ)…', 'busy');
-    await wll.loadModel([file], Object.assign({ log_level: 2 }, PARAMS));
+    await wll.loadModel([file], Object.assign({ log_level: 2 }, params));
     const sec = (performance.now() - t0) / 1000;
     J.step('Модель загружена', sec.toFixed(1) + ' с');
     J.finish({ loadSec: Math.round(sec), source });
@@ -197,15 +207,20 @@ export function createMt(ver, ui, env = {}) {
       if (state !== 'ready' || !wll) return null;
       const wait = performance.now() - t0;
       J.step('Перевожу строку ' + id, he);
-      const t1 = performance.now(); const outs = [];
+      const t1 = performance.now(); const outs = []; const tm = { cache_n: 0, prompt_n: 0, prompt_ms: 0, predicted_n: 0, predicted_ms: 0, got: false };
       const parts = splitWords(he);
       for (let k = 0; k < parts.length; k++) {
-        const r = await wll.createChatCompletion({ messages: [{ role: 'user', content: hyPrompt(parts[k]) }], max_tokens: 128, temperature: 0 });
+        const cap = env.opts && env.opts().capTokens ? maxTokensFor(parts[k]) : 128; // ограничение длины ответа: модель иногда «досочиняет»
+        const r = await wll.createChatCompletion({ messages: [{ role: 'user', content: hyPrompt(parts[k]) }], max_tokens: cap, temperature: 0 });
         outs.push(cleanOut(r && r.choices && r.choices[0] && r.choices[0].message && r.choices[0].message.content || ''));
+        const ti = r && r.timings; if (ti) { tm.got = true; for (const k of ['cache_n', 'prompt_n', 'prompt_ms', 'predicted_n', 'predicted_ms']) tm[k] += +ti[k] || 0; }
         if (onPart && k < parts.length - 1) { try { onPart(outs.join(' ').trim(), k + 1, parts.length); } catch {} }
       }
       const ms = performance.now() - t1, ru = outs.join(' ').trim();
-      J.note('Строка ' + id, (ms / 1000).toFixed(1) + ' с перевод, ' + (wait / 1000).toFixed(1) + ' с ждала очереди | ' + ru);
+      // время движка: промпт (префилл) и генерация отдельно, если движок их отдал
+      const tt = tm.got ? '; промпт ' + tm.prompt_n + ' ток. (из кэша ' + tm.cache_n + ') ' + (tm.prompt_ms / 1000).toFixed(1) + ' с, ответ ' + tm.predicted_n + ' ток. ' + (tm.predicted_ms / 1000).toFixed(1) + ' с'
+        + (tm.predicted_ms ? ' (' + (tm.predicted_n / tm.predicted_ms * 1000).toFixed(1) + ' ток/с)' : '') : '';
+      J.note('Строка ' + id, (ms / 1000).toFixed(1) + ' с перевод, ' + (wait / 1000).toFixed(1) + ' с ждала очереди' + tt + ' | ' + ru);
       return { ru, ms, waitMs: wait };
     }).catch((e) => { const msg = String(e && e.message || e); J.error('Перевод строки ' + id + ' не удался', msg); try { ui.err('Перевод', msg); } catch {} return { ru: '', error: msg }; })
       .finally(() => { queued--; });

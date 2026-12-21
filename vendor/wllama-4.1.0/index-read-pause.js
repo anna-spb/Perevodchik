@@ -5438,6 +5438,9 @@ var videoToMessageContent = (_0, ..._1) => __async(void 0, [_0, ..._1], function
   ]);
 });
 export {
+  isSupportRelaxedSIMD, // [perevodchik] for the journal and the engine switch
+  isSupportJSPI,
+  isSupportMultiThread,
   CacheManager,
   DOWNLOAD_CONFIG,
   LogLevel,
