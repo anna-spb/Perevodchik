@@ -74,7 +74,7 @@ assert.equal(splitWords(Array(60).fill('מילה').join(' ')).length, 5, 'по 1
   for (const s of ['Модель сохранена в телефоне', 'Память перевода | 1344 МБ wasm, записано ≈1290 МБ', 'Загружаю движок wllama 4.1.0', 'Гружу модель в движок', 'Файл дочитан, жду 3 с', 'Пауза окончена | 3.0 с, Atomics.wait; движок создаёт контекст', 'Модель загружена'])
     assert.ok(text.includes(s), 'в журнале нет: ' + s);
   // две строки подряд: вторая ждёт первую; длинная — кусками
-  const parts = []; const p1 = mt.translate('שלום לכולם'), p2 = mt.translate(Array(30).fill('מילה').join(' '), (soFar, k, n) => parts.push([soFar, k, n]));
+  const parts = []; const p1 = mt.translate('שלום לכולם'); await Promise.resolve(); const p2 = mt.translate(Array(30).fill('מילה').join(' '), (soFar, k, n) => parts.push([soFar, k, n]));
   assert.equal(mt.queued, 2);
   const [r1, r2] = await Promise.all([p1, p2]);
   assert.equal(r1.ru, 'RU(2)'); assert.equal(r2.ru, 'RU(12) RU(12) RU(6)');
@@ -192,20 +192,30 @@ assert.equal(splitWords(Array(60).fill('מילה').join(' ')).length, 5, 'по 1
     assert.ok(jt.includes(x), 'в журнале нет: ' + x);
   assert.ok(jt.indexOf('Распознавание готово') < jt.indexOf('Гружу модель в движок'));
   // распознавание: одна строка
-  w.__t.onAsr({ type: 'final', text: 'שלום לכולם' });
+  w.__t.onAsr({ type: 'final', text: 'שלום לכולם היום' });
   assert.match($('#log .e').textContent, /перевожу…/);
   await sleep(30);
   const row = $('#log .e');
-  assert.equal(row.querySelector('.ru').textContent, 'RU(2)'); assert.equal(row.querySelector('.he').textContent, 'שלום לכולם');
+  assert.equal(row.querySelector('.ru').textContent, 'RU(3)'); assert.equal(row.querySelector('.he').textContent, 'שלום לכולם היום');
   assert.match(row.querySelector('.tm').textContent, /⏱ перевод \d+\.\d с/);
-  assert.equal(JSON.parse(w.localStorage.getItem('st-lines'))[0].ru, 'RU(2)', 'перевод сохранён');
+  assert.equal(JSON.parse(w.localStorage.getItem('st-lines'))[0].ru, 'RU(3)', 'перевод сохранён');
+  // строка без букв не переводится; строка из 1–2 слов идёт в перевод следующей строки
+  w.__t.onAsr({ type: 'final', text: '.' }); await sleep(30);
+  let rows = [...w.document.querySelectorAll('#log .e')]; assert.equal(rows.at(-1).querySelector('.ru'), null, '«.» без перевода'); assert.equal(rows.at(-1).textContent.slice(0, 1), '.');
+  w.__t.onAsr({ type: 'final', text: 'כן בדיוק' }); await sleep(30);
+  rows = [...w.document.querySelectorAll('#log .e')]; assert.equal(rows.at(-1).querySelector('.ru'), null, 'короткая пока ждёт соседку');
+  w.__t.onAsr({ type: 'final', text: 'זה מה שרציתי' }); await sleep(30);
+  rows = [...w.document.querySelectorAll('#log .e')];
+  assert.match(rows.at(-2).querySelector('.ru').textContent, /переведено со следующей строкой/); assert.equal(rows.at(-1).querySelector('.ru').textContent, 'RU(5)', 'склеено: 2 + 3 слова');
+  w.__t.onAsr({ type: 'final', text: 'תודה רבה' }); await sleep(4150);
+  assert.equal([...w.document.querySelectorAll('#log .e')].at(-1).querySelector('.ru').textContent, 'RU(2)', 'одна короткая без соседки — сама через 4 с');
   w.__t.onAsr({ type: 'final', text: Array(20).fill('מילה').join(' ') }); await sleep(30);
   const long = [...w.document.querySelectorAll('#log .e')].at(-1).querySelector('.ru').textContent;
   assert.equal(long, 'RU(12) RU(8)', 'длинная строка: два куска, в конце без «…»');
   assert.ok(!('more' in JSON.parse(w.localStorage.getItem('st-lines')).at(-1)));
   // «Копировать» несёт и перевод
   let copied = ''; Object.defineProperty(w.navigator, 'clipboard', { value: { writeText: async (t) => { copied = t; } }, configurable: true });
-  $('#copy').click(); await sleep(5); assert.match(copied, /שלום לכולם\n\s+RU\(2\)/);
+  $('#copy').click(); await sleep(5); assert.match(copied, /שלום לכולם היום\n\s+RU\(3\)/);
   assert.deepEqual(errs, [], 'ошибки страницы: ' + errs.join('\n'));
 }
 

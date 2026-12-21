@@ -128,11 +128,11 @@ const hhmm = t => new Date(t).toLocaleTimeString('ru-RU', { hour: '2-digit', min
 let partial = '', partEl = null;
 function lineEl(text, t, cls, x) {
   const d = document.createElement('div'); d.className = 'e' + (cls ? ' ' + cls : ''); d.dir = 'rtl';
-  if (!x || (!x.ru && !x.wait && !x.err)) { d.textContent = text; }
+  if (!x || (!x.ru && !x.wait && !x.err && !x.joined)) { d.textContent = text; }
   else { // перевод есть или ждём его: русский крупно, иврит мелко над ним
     d.dir = 'ltr';
     const h = document.createElement('span'); h.className = 'he'; h.dir = 'rtl'; h.textContent = text; d.append(h);
-    const r = document.createElement('span'); r.className = 'ru' + (x.ru ? '' : ' wait'); r.textContent = (x.ru || (x.err ? 'перевод не удался' : 'перевожу…')) + (x.more ? ' …' : ''); d.append(r);
+    const r = document.createElement('span'); r.className = 'ru' + (x.ru ? '' : ' wait'); r.textContent = (x.ru || (x.err ? 'перевод не удался' : x.joined ? '↓ переведено со следующей строкой' : 'перевожу…')) + (x.more ? ' …' : ''); d.append(r);
   }
   if (t) { const s = document.createElement('span'); s.className = 'tm'; s.dir = 'ltr'; s.textContent = hhmm(t) + (x && x.ms ? ' · ⏱ перевод ' + (x.ms / 1000).toFixed(1) + ' с' + (x.waitMs > 500 ? ', очередь ' + (x.waitMs / 1000).toFixed(1) + ' с' : '') : ''); d.append(s); }
   return d;
@@ -151,16 +151,39 @@ function showPartial() {
   partEl.textContent = partial;
   if (atBottom) logEl.scrollTop = logEl.scrollHeight;
 }
+// Строка без букв («.») не переводится. Строка из 1–2 слов не переводится отдельно: её иврит идёт в перевод следующей строки
+// (или переводится сама, если за 4 с новой строки не было).
+let shortHe = null, shortTimer = null;
+const wordsOf = s => String(s).split(/\s+/).filter(w => /\p{L}/u.test(w)).length;
 function addLine(text) {
   const atBottom = nearBottom();
   const x = { he: text, t: Date.now() };
-  const willTranslate = mt && (mt.state === 'ready' || mt.state === 'loading');
+  const n = wordsOf(text), canMt = mt && (mt.state === 'ready' || mt.state === 'loading');
+  let src = text;
+  if (canMt && n > 0 && shortHe) { src = shortHe.he + ' ' + text; shortHe.joined = 1; redrawLine(shortHe); clearTimeout(shortTimer); shortHe = null; }
+  if (canMt && n > 0 && n <= 2 && src === text) { // короткая: ждёт соседку
+    lines.push(x); persist(); x.el = lineEl(text, x.t, '', x);
+    if (partEl) logEl.insertBefore(x.el, partEl); else logEl.append(x.el);
+    if (atBottom) logEl.scrollTop = logEl.scrollHeight;
+    shortHe = x; clearTimeout(shortTimer);
+    shortTimer = setTimeout(() => { if (shortHe !== x) return; shortHe = null; translateLine(x, x.he); }, 4000);
+    return;
+  }
+  const willTranslate = canMt && n > 0;
   if (willTranslate) x.wait = 1;
   lines.push(x); persist();
   x.el = lineEl(text, x.t, '', x);
   if (partEl) logEl.insertBefore(x.el, partEl); else logEl.append(x.el);
   if (atBottom) logEl.scrollTop = logEl.scrollHeight;
-  if (willTranslate) { showCnt(); mt.translate(text, (soFar, k, n) => { x.ru = soFar; x.more = k + ' из ' + n; redrawLine(x); }).then(r => { delete x.wait; delete x.more; if (r && r.ru) { x.ru = r.ru; x.ms = r.ms; x.waitMs = r.waitMs; } else if (r) x.err = 1; persist(); redrawLine(x); showCnt(); }); }
+  if (willTranslate) translateLine(x, src);
+}
+function translateLine(x, src) {
+  x.wait = 1; redrawLine(x); showCnt();
+  mt.translate(src, (soFar, k, n) => { x.ru = soFar; x.more = k + ' из ' + n; redrawLine(x); }).then(r => {
+    delete x.wait; delete x.more;
+    if (r && r.ru) { x.ru = r.ru; x.ms = r.ms; x.waitMs = r.waitMs; } else if (r) x.err = 1;
+    persist(); redrawLine(x); showCnt();
+  });
 }
 function redrawLine(x) { const atBottom = nearBottom(); const el = lineEl(x.he, x.t, '', x); if (x.el && x.el.parentNode) x.el.replaceWith(el); x.el = el; if (atBottom) logEl.scrollTop = logEl.scrollHeight; }
 draw();
@@ -217,7 +240,7 @@ function onAsr(d) {
     return;
   }
   if (d.type === 'error') { asrFail(d.message); return; }
-  if (d.type === 'heap') { jnote('Память распознавания на пике перевода', (d.heapMB || '?') + ' МБ wasm, записано ≈' + (d.usedMB ?? '?') + ' МБ'); return; }
+  if (d.type === 'heap') { const why = heapWhy || 'Память распознавания на пике перевода'; heapWhy = ''; jnote(why, (d.heapMB || '?') + ' МБ wasm, записано ≈' + (d.usedMB ?? '?') + ' МБ'); return; }
   if (d.type === 'partial') { partial = d.text || ''; showPartial(); return; }
   if (d.type === 'final') {
     partial = ''; showPartial(); phrases++;
@@ -239,8 +262,15 @@ function downsample16(f, from) {
 }
 // Учёт звука для журнала: сколько записал микрофон за реальное время (пропуски звука) и насколько распознавание отстаёт.
 let capSec = 0, sentSec = 0, doneSec = 0, soundTimer = null, inRate = 16000, oldDs = false; // inRate: частота, которую получает распознавание
+let heapWhy = '';
+function memReport() { // память перевода и распознавания каждые 15 с, пока слушаю: видно, растёт ли перед падением
+  if (!startedAt) return;
+  if (mt && mt.state === 'ready' && mt.heap) mt.heap().then(h => { if (h) jnote('Память перевода', h.error ? 'замер не удался: ' + h.error : (h.heapMB + ' МБ wasm, записано ≈' + h.usedMB + ' МБ (замер ' + h.ms + ' мс)')); });
+  try { if (asr && asrReady) { heapWhy = 'Память распознавания'; asr.postMessage({ type: 'heap' }); } } catch (_) {}
+}
 function soundReport() {
   if (!startedAt) return;
+  memReport();
   const wall = (Date.now() - startedAt) / 1000, cap = capSec, lag = sentSec - doneSec;
   jnote('Звук', 'за ' + wall.toFixed(0) + ' с микрофон дал ' + cap.toFixed(1) + ' с звука' + (wall - cap > 1 ? ' (не хватает ' + (wall - cap).toFixed(1) + ' с — пропуски)' : '') + '; распознавание отстаёт на ' + Math.max(0, lag).toFixed(1) + ' с, тратит ' + Math.round(rtf * 100) + '% времени речи' + (mt && mt.queued ? '; ждут перевода ' + mt.queued : ''));
 }

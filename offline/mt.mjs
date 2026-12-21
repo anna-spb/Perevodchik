@@ -243,6 +243,7 @@ export function createMt(ver, ui, env = {}) {
   return {
     boot, start, translate, share, forget, onHide, stored,
     get retryAt() { return retryAt; },
+    heap: () => (wll && wll._labHeap ? wll._labHeap().catch(e => ({ error: String(e && e.message || e) })) : Promise.resolve(null)),
     get state() { return state; }, get loading() { return loading; }, get queued() { return queued; },
     hasStored: () => !!get(K.stored), journal: J,
     // шаги распознавания и микрофона пишутся в тот же журнал, до начала шага: обрыв на них тоже виден
