@@ -77,9 +77,20 @@ details{font-size:15px}
 <script>
 {
 // Hebrew speech recognition on the phone itself (asr-worker.js). Nothing is sent anywhere.
-const VER = '21 дек, 09:19';
+const VER = '21 дек, 09:29';
 const $ = s => document.querySelector(s);
 $('#ver').textContent = VER;
+// После падения вкладки Safari может открыть старую копию страницы. Сверяю с version.txt на сайте и, если версия новее,
+// перезагружаю один раз (повторно не зацикливаюсь: если и после этого старая, говорю, что делать).
+const verCheck = (async () => {
+  try {
+    const r = await fetch('version.txt?_=' + Date.now(), { cache: 'no-store' }); if (!r.ok) return;
+    const v = (await r.text()).trim(); if (!v || v === VER) return;
+    let done = null; try { done = sessionStorage.getItem('ver-reload'); } catch (_) {}
+    if (done !== v) { try { sessionStorage.setItem('ver-reload', v); } catch (_) {} (window.__reload || (() => location.reload()))(); await new Promise(() => {}); }
+    else setTimeout(() => say('Открылась старая версия «' + VER + '», на сайте «' + v + '». Закрой вкладку и открой адрес заново.', true), 0);
+  } catch (_) {} // нет сети: работаю с тем, что есть
+})();
 const ls = { get: k => { try { return localStorage.getItem(k); } catch (_) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (_) {} } };
 const logEl = $('#log'), st = $('#st'), go = $('#go'), lvl = $('#lvl i');
 const say = (t, bad) => { st.textContent = t; st.className = bad ? 'bad' : ''; };
@@ -338,7 +349,7 @@ async function ensureAsr() {
 // при открытии перевод (если модель в телефоне) грузится через mt.boot → mt.start, а тот перед загрузкой зовёт ensureAsr
 const bootAll = () => mt.boot();
 const mtImport = window.__mtImport || (u => import(u));
-const mtReady = mtImport('./offline/mt.mjs?v=' + encodeURIComponent(VER)).then(m => {
+const mtReady = verCheck.then(() => mtImport('./offline/mt.mjs?v=' + encodeURIComponent(VER))).then(m => {
   mt = m.createMt(VER, { status: mtShow, err: (step, msg) => logErr(step, 'Hy-MT3', msg), extra: () => 'версия ' + VER + '\n' + (errLines() || 'Ошибок нет.'), beforeLoad: ensureAsr, onPeak: () => { try { asr && asrReady && asr.postMessage({ type: 'heap' }); } catch (_) {} } });
   window.addEventListener('pagehide', e => mt.onHide(e.persisted));
   window.addEventListener('pageshow', e => { if (e.persisted) location.reload(); }); // из кэша «Назад»: движок уже закрыт, грузим заново

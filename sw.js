@@ -14,5 +14,6 @@ self.addEventListener('fetch', e => {
     return;
   }
   const fresh = u.href + (u.search ? '&' : '?') + '_=' + Date.now();
-  e.respondWith(fetch(fresh, { cache: 'no-store' }).then(r => { if (r.ok) { const c = r.clone(); caches.open(C).then(x => x.put(e.request, c)); } return r; }).catch(() => caches.match(e.request)));
+  // the copy for offline use is written inside waitUntil, so it is finished even if the worker is stopped right after
+  e.respondWith(fetch(fresh, { cache: 'no-store' }).then(r => { if (r.ok) { const c = r.clone(); e.waitUntil(caches.open(C).then(x => x.put(e.request, c)).catch(() => {})); } return r; }).catch(() => caches.match(e.request)));
 });

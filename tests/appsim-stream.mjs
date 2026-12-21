@@ -61,6 +61,18 @@ $('#clr').click(); assert.equal(JSON.parse(w.localStorage.getItem('st-lines')).l
 // next page load: the model is in the phone, so it gets ready quietly
 const dom2 = new JSDOM(html, { url: 'https://anna-spb.github.io/Perevodchik/', runScripts: 'dangerously', pretendToBeVisual: true, virtualConsole: vc, beforeParse(w2) { w2.__mtImport = async () => ({ createMt: () => noMt }); w2.localStorage.setItem('st-asr-ok', '1'); w2.Worker = class { constructor() { this.sent = []; workers.push(this); } postMessage(m) { this.sent.push(m); } terminate() {} }; } });
 await sleep(20); assert.equal(workers.at(-1).sent[0].type, 'init', 'warm start on load');
-assert.deepEqual(nets, [], 'the page itself fetched nothing');
+assert.ok(nets.every(u => /(^|\/)version\.txt\?_=\d+$/.test(u)), 'the page itself fetched only its version: ' + nets.join(' '));
+assert.equal(fs.readFileSync(new URL('../version.txt', import.meta.url), 'utf8').trim(), html.match(/const VER = '([^']+)'/)[1], 'version.txt = VER');
 assert.deepEqual(errs, [], 'page errors: ' + errs.join('\n'));
+// после падения открылась старая копия: version.txt новее → одна перезагрузка, второй раз — подсказка вместо цикла
+for (const already of [false, true]) {
+  let reloads = 0;
+  const d3 = new JSDOM(html, { url: 'https://anna-spb.github.io/Perevodchik/', runScripts: 'dangerously', pretendToBeVisual: true, virtualConsole: vc, beforeParse(w3) {
+    w3.__mtImport = async () => ({ createMt: () => noMt }); w3.Worker = class { postMessage() {} terminate() {} };
+    w3.fetch = async () => ({ ok: true, text: async () => '99 дек, 99:99' }); w3.__reload = () => { reloads++; };
+    if (already) w3.sessionStorage.setItem('ver-reload', '99 дек, 99:99'); } });
+  await sleep(30);
+  if (!already) assert.equal(reloads, 1, 'старая копия: перезагрузка');
+  else { assert.equal(reloads, 0, 'не зацикливается'); assert.match(d3.window.document.querySelector('#st').textContent, /Открылась старая версия.*99 дек, 99:99.*Закрой вкладку/); }
+}
 console.log('appsim-stream: all checks passed'); process.exit(0);
