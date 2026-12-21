@@ -9,7 +9,7 @@ export const PARAMS = { n_ctx: 256, n_batch: 64, n_ubatch: 64, n_gpu_layers: 0, 
 export const ENGINE = 'index-read-pause.js';
 export const MAX_TRIES = 3; // столько обрывов загрузки подряд — дальше только по кнопке
 export const MAX_WORDS = 25; // длинную строку переводим кусками: контекст модели 256 токенов
-export const RUN_LOAD = 'Загрузка перевода', RUN_WORK = 'Перевод', RUN_ASR = 'Скачивание распознавания';
+export const RUN_LOAD = 'Загрузка перевода', RUN_WORK = 'Перевод', RUN_ASR = 'Запуск распознавания';
 const K = { log: 'mt.journal.v1', run: 'mt.run.v1', tries: 'mt.tries', stored: 'mt.stored' };
 const DB = 'perevodchik-mt', STORE = 'f', KEY = 'gguf';
 
@@ -51,6 +51,8 @@ export function createMt(ver, ui, env = {}) {
   let wll = null, state = 'none', loading = null, heartbeat = null, workRun = false;
   let chain = Promise.resolve(), lineNo = 0, queued = 0;
   const status = (t, kind) => { try { ui.status(t, kind); } catch {} };
+  // обрыв прошлого раза смотрим сразу при создании, до любых новых шагов (шаги распознавания пишутся раньше загрузки перевода)
+  const crash = J.interrupted(); if (crash) J.acknowledge();
   const beat = (on) => { clearInterval(heartbeat); heartbeat = on ? setInterval(() => J.alive(document.visibilityState === 'visible'), 2000) : null; };
 
   async function envInfo() {
@@ -75,7 +77,7 @@ export function createMt(ver, ui, env = {}) {
       if (kind !== 'error' && isNoise({ s: 'движок', i: t })) return;
       n++;
       const pm = t.match(/^\[pause\] (.*)$/);
-      if (pm) { const x = pm[1], k = x.indexOf(': '); if (/^Пауза окончена/.test(x)) J.step('Пауза окончена', (k > 0 ? x.slice(k + 2) + '; ' : '') + 'движок создаёт контекст'); else if (/^Файл дочитан/.test(x)) { J.step(x); status('Перевод: файл прочитан, пауза 3 с…', 'busy'); } else J.note('Пауза', x); return; }
+      if (pm) { const x = pm[1], k = x.indexOf(': '); if (/^Пауза окончена/.test(x)) J.step('Пауза окончена', (k > 0 ? x.slice(k + 2) + '; ' : '') + 'движок создаёт контекст'); else if (/^Файл дочитан/.test(x)) { J.step(x); status('Перевод: файл прочитан, пауза 3 с…', 'busy'); } else if (/^Память/.test(x)) J.note('Память перевода', x.replace(/^Память движка перевода: /, '')); else J.note('Пауза', x); return; }
       if (kind === 'error') J.error('движок', t); else J.note('движок', t);
     };
     return { debug: pass('log'), log: pass('log'), warn: pass('warn'), error: pass('error') };
@@ -145,12 +147,11 @@ export function createMt(ver, ui, env = {}) {
 
   // При открытии: был ли обрыв; если модель в телефоне — грузим сами (после обрыва — не больше MAX_TRIES раз подряд).
   async function boot() {
-    const c = J.interrupted();
+    const c = crash;
     let tries = +get(K.tries) || 0;
     if (c) {
-      J.acknowledge();
       if (c.candidate === RUN_LOAD) { tries++; set(K.tries, String(tries)); }
-      const where = c.candidate === RUN_LOAD ? ' (при загрузке перевода, ' + tries + '-й раз подряд)' : c.candidate === RUN_WORK ? ' (перевод был загружен)' : ' (при скачивании распознавания)';
+      const where = c.candidate === RUN_LOAD ? ' (при загрузке перевода, ' + tries + '-й раз подряд)' : c.candidate === RUN_WORK ? ' (перевод был загружен)' : ' (при запуске распознавания)';
       try { ui.err('Перевод', 'вкладка оборвалась на шаге «' + c.stage + '»' + where); } catch {}
     }
     J.note('Приложение открыто', 'версия ' + ver);
@@ -222,6 +223,6 @@ export function createMt(ver, ui, env = {}) {
     hasStored: () => !!get(K.stored), journal: J,
     // шаги распознавания и микрофона пишутся в тот же журнал, до начала шага: обрыв на них тоже виден
     step: (a, b) => J.step(a, b), note: (a, b) => J.note(a, b), error: (a, b) => J.error(a, b),
-    runAsr: () => J.startRun(RUN_ASR, { version: ver }), finishAsr: (r) => J.finish(r),
+    runAsr: () => J.startRun(RUN_ASR, { version: ver }), finishAsr: (r) => J.finish(r), get crash() { return crash; },
   };
 }

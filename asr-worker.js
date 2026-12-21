@@ -114,10 +114,11 @@ async function create(opts) {
   const TOTAL = 72.3e6;
   const files = (opts && opts.files) || FILES; // tests swap in another model
   for (const name of files) {
-    const { bytes, cached } = await fileBytes(cache, name, bases, done, TOTAL);
+    let { bytes, cached } = await fileBytes(cache, name, bases, done, TOTAL);
     if (!cached) fromNet = true;
     done += bytes.length;
-    M.FS.writeFile('/' + name, bytes);
+    M.FS.writeFile('/' + name, bytes, { canOwn: true }); // MEMFS keeps this very buffer: no second JS copy of the model
+    bytes = null;
   }
   send('progress', { message: 'Запускаю распознавание иврита…' });
   const cfg = {
@@ -133,7 +134,16 @@ async function create(opts) {
   if (opts && opts.modelConfig) cfg.modelConfig = opts.modelConfig;
   recognizer = createOnlineRecognizer(M, cfg);
   for (const name of files) { try { M.FS.unlink('/' + name); } catch (_) {} } // the engine holds its own copy now
-  send('ready', { ms: Date.now() - t0, fromNet });
+  send('ready', Object.assign({ ms: Date.now() - t0, fromNet }, heapStats(M.HEAPU8)));
+}
+
+// How much of the wasm memory was really written: 64 KB pages with any non-zero byte (untouched pages are all zero
+// and are not counted by iOS). A page written with zeros only is missed, so this is a lower bound.
+function heapStats(u8) {
+  const t = Date.now(), w = new Uint32Array(u8.buffer, 0, u8.byteLength >>> 2), PAGE = 16384;
+  let used = 0;
+  for (let p = 0; p < w.length; p += PAGE) { const end = Math.min(w.length, p + PAGE); for (let i = p; i < end; i++) if (w[i]) { used++; break; } }
+  return { heapMB: Math.round(u8.byteLength / 1048576), usedMB: Math.round(used * 65536 / 1048576), scanMs: Date.now() - t };
 }
 
 const textOf = r => String(r && (typeof r === 'string' ? JSON.parse(r).text : r.text) || '').trim();

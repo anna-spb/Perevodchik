@@ -39,7 +39,7 @@ function fakeEngine(opts = {}) {
       setCompat(c) { seen.compat = c; }
       async loadModel(files, p) {
         seen.loads.push({ name: files[0].name, size: files[0].size, p });
-        this.log.log('[pause] Файл дочитан, жду 3 с'); this.log.log('[pause] Пауза окончена: 3.0 с, Atomics.wait');
+        this.log.log('[pause] Файл дочитан, жду 3 с'); this.log.log('[pause] Память движка перевода: 1344 МБ wasm, записано ≈1290 МБ (замер 80 мс)'); this.log.log('[pause] Пауза окончена: 3.0 с, Atomics.wait');
         if (opts.hang) return new Promise(() => {});
         if (opts.fail) throw new Error('memory');
       }
@@ -71,7 +71,7 @@ assert.equal(splitWords(Array(60).fill('מילה').join(' ')).length, 3);
   assert.match(eng.seen.compat.wasm, /compat\/wllama\.wasm$/);
   assert.equal(idb.data.get('gguf').name, 'Hy-MT3-1.8B-Q4_K_M.gguf', 'файл лёг в телефон');
   const text = mt.journal.text();
-  for (const s of ['Модель сохранена в телефоне', 'Загружаю движок wllama 4.1.0', 'Гружу модель в движок', 'Файл дочитан, жду 3 с', 'Пауза окончена | 3.0 с, Atomics.wait; движок создаёт контекст', 'Модель загружена'])
+  for (const s of ['Модель сохранена в телефоне', 'Память перевода | 1344 МБ wasm, записано ≈1290 МБ', 'Загружаю движок wllama 4.1.0', 'Гружу модель в движок', 'Файл дочитан, жду 3 с', 'Пауза окончена | 3.0 с, Atomics.wait; движок создаёт контекст', 'Модель загружена'])
     assert.ok(text.includes(s), 'в журнале нет: ' + s);
   // две строки подряд: вторая ждёт первую; длинная — кусками
   const p1 = mt.translate('שלום לכולם'), p2 = mt.translate(Array(30).fill('מילה').join(' '));
@@ -145,7 +145,7 @@ assert.equal(splitWords(Array(60).fill('מילה').join(' ')).length, 3);
           if (m.type === 'fetch') { order.push('распознавание: скачивание'); setTimeout(() => { this.onmessage({ data: { type: 'progress', message: 'Скачиваю распознавание иврита: 10 из ≈72 МБ (один раз)…' } });
             for (const f of ['tokens.txt', 'decoder.int8.onnx', 'joiner.int8.onnx', 'encoder.int8.onnx']) { cached.add('https://model.local/' + f); this.onmessage({ data: { type: 'stored', file: f, bytes: 5e6, how: 'потоком' } }); }
             order.push('распознавание: скачано'); this.onmessage({ data: { type: 'fetched' } }); }, 5); }
-          if (m.type === 'init') order.push('распознавание: запуск из телефона');
+          if (m.type === 'init') { order.push('распознавание: запуск'); setTimeout(() => this.onmessage({ data: { type: 'ready', ms: 900, heapMB: 512, usedMB: 187, scanMs: 120 } }), 5); }
         }
         terminate() { this.dead = 1; } };
       w.__mtImport = async () => ({ createMt: (ver, u) => createMt(ver, u, { storage: w.localStorage, idb: fakeIdb(), importEngine: loggedEngine }) });
@@ -155,13 +155,17 @@ assert.equal(splitWords(Array(60).fill('מילה').join(' ')).length, 3);
   await sleep(30);
   assert.equal($('#mtload').style.display, 'none'); assert.notEqual($('#mtpick').style.display, 'none');
   Object.defineProperty($('#mtfile'), 'files', { value: [model()], configurable: true });
-  $('#mtfile').dispatchEvent(new w.Event('change')); await sleep(80);
+  $('#mtfile').dispatchEvent(new w.Event('change')); await sleep(400);
+  assert.match($('#mtst').textContent, /через 3 с гружу перевод/, 'распознавание готово, ждём 3 с');
+  assert.deepEqual(order, ['распознавание: запуск'], 'перевод ещё не начинал грузиться');
+  await sleep(3000);
   assert.match($('#mtst').textContent, /Перевод готов ✓/); assert.equal($('#mtpick').style.display, 'none');
-  assert.deepEqual(order, ['распознавание: скачивание', 'распознавание: скачано', 'перевод: движок', 'распознавание: запуск из телефона'], 'порядок: скачать распознавание, потом перевод, потом запустить распознавание из телефона');
-  assert.ok(workers[0].dead, 'воркер скачивания закрыт до перевода');
+  assert.deepEqual(order, ['распознавание: запуск', 'перевод: движок'], 'порядок: сначала распознавание (меньший), потом перевод; распознавание не выгружается');
+  assert.equal(workers.length, 1); assert.ok(!workers[0].dead, 'распознавание осталось в памяти');
   const jt = w.__t.mt.journal.text();
-  for (const x of ['Скачиваю распознавание иврита до перевода', 'Распознавание: сохранён encoder.int8.onnx', 'Распознавание скачано и сохранено', 'Модель загружена', 'Загружаю распознавание иврита в воркер']) assert.ok(jt.includes(x), 'в журнале нет: ' + x);
-  workers[1].onmessage({ data: { type: 'ready', ms: 900 } }); assert.ok(w.__t.mt.journal.text().includes('Распознавание готово'));
+  for (const x of ['Загружаю распознавание иврита в воркер', 'Распознавание готово | 0.9 с, из телефона; память распознавания: 512 МБ wasm, записано ≈187 МБ', 'Жду 3 с после запуска распознавания', 'Модель загружена'])
+    assert.ok(jt.includes(x), 'в журнале нет: ' + x);
+  assert.ok(jt.indexOf('Распознавание готово') < jt.indexOf('Гружу модель в движок'));
   // распознавание: одна строка
   w.__t.onAsr({ type: 'final', text: 'שלום לכולם' });
   assert.match($('#log .e').textContent, /перевожу…/);

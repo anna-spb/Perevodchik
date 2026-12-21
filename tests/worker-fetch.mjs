@@ -32,4 +32,12 @@ const sizes = { 'tokens.txt': 5000, 'decoder.int8.onnx': 2.5e6, 'joiner.int8.onn
   const err = r.sent.find((m) => m.type === 'error'); assert.match(err.message, /не скачался joiner\.int8\.onnx \(файл пришёл не целиком\)/);
   assert.ok(!r.store.has('https://model.local/joiner.int8.onnx'), 'недокачанный файл удалён');
 }
+// замер памяти: страницы по 64 КБ с ненулевыми байтами
+{
+  const ctx = { self: {}, postMessage() {}, URL, Uint32Array, Math, Date }; ctx.self = Object.assign(ctx, { location: { href: 'https://x/asr-worker.js' } });
+  vm.createContext(ctx); vm.runInContext(code, ctx);
+  const u8 = new Uint8Array(64 * 1048576); for (let p = 0; p < 32; p++) u8[p * 65536 * 2 + 5] = 1; // 32 записанные страницы = 2 МБ
+  const st = ctx.heapStats(u8); assert.equal(st.heapMB, 64); assert.equal(st.usedMB, 2);
+  assert.match(code, /M\.FS\.writeFile\('\/' \+ name, bytes, \{ canOwn: true \}\)/, 'модель в MEMFS без второй копии');
+}
 console.log('worker-fetch: все проверки прошли');

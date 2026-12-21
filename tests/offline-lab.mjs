@@ -173,7 +173,7 @@ async function openPage(store) {
   const g = f => JSON.parse(fs.readFileSync(new URL('../vendor/wllama-4.1.0/' + f, import.meta.url), 'utf8').match(/var LLAMA_CPP_WORKER_CODE = (".*");/)[1]);
   const a = g('index-read-2315.js').split('\n'), b = g('index-read-pause.js').split('\n');
   const left = [...b]; for (const line of a) { const k = left.indexOf(line); assert.ok(k >= 0, 'строка старого движка пропала: ' + line); left.splice(k, 1); }
-  assert.ok(left.every(l => /labPause|labSleep|labAfterPause|\[perevodchik pause\]|^\s*(\/\/|\}|\{|if|try|let|const|while|msg|Atomics|return|n\+\+)/.test(l) || l.trim() === ''), 'добавлено только про паузу: ' + left.join(' / '));
+  assert.ok(left.every(l => /labPause|labSleep|labAfterPause|\[perevodchik pause\]|^\s*(\/\/|\}|\{|if|try|let|const|while|for|msg|Atomics|return|n\+\+)/.test(l) || l.trim() === ''), 'добавлено только про паузу: ' + left.join(' / '));
   const outA = fs.readFileSync(new URL('../vendor/wllama-4.1.0/index-read-2315.js', import.meta.url), 'utf8').split('\n').filter(l => !l.startsWith('var LLAMA_CPP_WORKER_CODE'));
   const outB = fs.readFileSync(new URL('../vendor/wllama-4.1.0/index-read-pause.js', import.meta.url), 'utf8').split('\n').filter(l => !l.startsWith('var LLAMA_CPP_WORKER_CODE')).slice(1);
   assert.deepEqual(outB, outA, 'вне кода воркера копии одинаковы');
