@@ -220,16 +220,18 @@ assert.equal(splitWords(Array(60).fill('מילה').join(' ')).length, 5, 'по 1
   assert.equal(row.querySelector('.ru').textContent, 'RU(3)'); assert.equal(row.querySelector('.he').textContent, 'שלום לכולם היום');
   assert.match(row.querySelector('.tm').textContent, /⏱ перевод \d+\.\d с/);
   assert.equal(JSON.parse(w.localStorage.getItem('st-lines'))[0].ru, 'RU(3)', 'перевод сохранён');
-  // строка без букв не переводится; строка из 1–2 слов идёт в перевод следующей строки
+  // строка без букв не переводится; короткие строки не склеиваются с соседними
   w.__t.onAsr({ type: 'final', text: '.' }); await sleep(30);
   let rows = [...w.document.querySelectorAll('#log .e')]; assert.equal(rows.at(-1).querySelector('.ru'), null, '«.» без перевода'); assert.equal(rows.at(-1).textContent.slice(0, 1), '.');
-  w.__t.onAsr({ type: 'final', text: 'כן בדיוק' }); await sleep(30);
-  rows = [...w.document.querySelectorAll('#log .e')]; assert.equal(rows.at(-1).querySelector('.ru'), null, 'короткая пока ждёт соседку');
-  w.__t.onAsr({ type: 'final', text: 'זה מה שרציתי' }); await sleep(30);
+  w.__t.onAsr({ type: 'final', text: 'לא' }); w.__t.onAsr({ type: 'final', text: 'זה מה שרציתי' }); await sleep(30);
   rows = [...w.document.querySelectorAll('#log .e')];
-  assert.match(rows.at(-2).querySelector('.ru').textContent, /переведено со следующей строкой/); assert.equal(rows.at(-1).querySelector('.ru').textContent, 'RU(5)', 'склеено: 2 + 3 слова');
-  w.__t.onAsr({ type: 'final', text: 'תודה רבה' }); await sleep(4150);
-  assert.equal([...w.document.querySelectorAll('#log .e')].at(-1).querySelector('.ru').textContent, 'RU(2)', 'одна короткая без соседки — сама через 4 с');
+  assert.equal(rows.at(-2).querySelector('.ru').textContent, 'RU(1)', '«нет» переведено отдельно'); assert.equal(rows.at(-1).querySelector('.ru').textContent, 'RU(3)');
+  // журнал без текста разговора
+  { let shared = ''; Object.defineProperty(globalThis.navigator, 'clipboard', { value: { writeText: async (t) => { shared = t; } }, configurable: true });
+    await w.__t.mt.share(); assert.match(shared, /שלום/); assert.match(shared, /RU\(3\)/); }
+  { const m2 = createMt('v', ui, { storage: w.localStorage, idb: null, opts: () => ({ noText: true }) });
+    let shared = ''; Object.defineProperty(globalThis.navigator, 'clipboard', { value: { writeText: async (t) => { shared = t; } }, configurable: true });
+    await m2.share(); assert.match(shared, /Строка 1 \| [\d.]+ с перевод/); assert.ok(!/[\u0590-\u05ff]/.test(shared), 'иврит в журнале'); assert.ok(!/RU\(/.test(shared), 'перевод в журнале'); }
   w.__t.onAsr({ type: 'final', text: Array(20).fill('מילה').join(' ') }); await sleep(30);
   const long = [...w.document.querySelectorAll('#log .e')].at(-1).querySelector('.ru').textContent;
   assert.equal(long, 'RU(12) RU(8)', 'длинная строка: два куска, в конце без «…»');
@@ -237,6 +239,11 @@ assert.equal(splitWords(Array(60).fill('מילה').join(' ')).length, 5, 'по 1
   // «Копировать» несёт и перевод
   let copied = ''; Object.defineProperty(w.navigator, 'clipboard', { value: { writeText: async (t) => { copied = t; } }, configurable: true });
   $('#copy').click(); await sleep(5); assert.match(copied, /שלום לכולם היום\n\s+RU\(3\)/);
+  // «Новая встреча» снимает очередь
+  const q = [w.__t.mt.translate('אחת שתיים'), w.__t.mt.translate('שלוש ארבע')];
+  $('#clr').click(); $('#clr').click();
+  assert.equal(w.__t.mt.queued, 0); assert.deepEqual(await Promise.all(q), [null, null]); assert.equal(w.document.querySelectorAll('#log .e').length, 0);
+  assert.equal((await w.__t.mt.translate('שלום לך')).ru, 'RU(2)', 'после новой встречи переводит');
   assert.deepEqual(errs, [], 'ошибки страницы: ' + errs.join('\n'));
 }
 

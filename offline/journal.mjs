@@ -63,10 +63,10 @@ export function createJournal(storage, now = () => Date.now(), keys = {}) {
       }
     },
     clear() { entries = []; try { storage.removeItem(KEY_LOG); storage.removeItem(KEY_RUN); } catch {} },
-    text() {
+    text(redact) {
       const pad = n => String(n).padStart(2, '0');
       const ts = t => { const d = new Date(t); return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()); };
-      return entries.filter(e => !isNoise(e)).map(e => ts(e.t) + ' ' + ({ run: '■', step: '→', note: '·', error: '✖', crash: '‼' }[e.k] || '?') + ' ' + e.s + (e.i ? ' | ' + e.i : '')).join('\n');
+      return entries.filter(e => !isNoise(e)).map(e => (redact ? redact(e) : e)).map(e => ts(e.t) + ' ' + ({ run: '■', step: '→', note: '·', error: '✖', crash: '‼' }[e.k] || '?') + ' ' + e.s + (e.i ? ' | ' + e.i : '')).join('\n');
     },
   };
 }

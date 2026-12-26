@@ -3,7 +3,7 @@ import { JSDOM, VirtualConsole } from 'jsdom'; import fs from 'node:fs'; import 
 const html = fs.readFileSync(process.argv[2], 'utf8');
 const errs = []; const vc = new VirtualConsole(); vc.on('jsdomError', e => errs.push(String(e.stack || e))); vc.on('error', e => errs.push(String(e)));
 const nets = []; let workers = [];
-const noMt = { state: 'none', loading: null, queued: 0, hasStored: () => false, boot: async () => false, onHide() {} };
+const noMt = { cancelQueue() {},  state: 'none', loading: null, queued: 0, hasStored: () => false, boot: async () => false, onHide() {} };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const dom = new JSDOM(html, { url: 'https://anna-spb.github.io/Perevodchik/', runScripts: 'dangerously', pretendToBeVisual: true, virtualConsole: vc,
   beforeParse(w) {
@@ -26,7 +26,7 @@ const text = w.document.body.textContent;
 for (const word of ['Gemini', 'Ключ', 'Итог встречи', 'Прослушать', 'Режим перевода', 'модель, которая']) assert.ok(!text.includes(word), 'left over: ' + word);
 assert.equal(w.document.querySelectorAll('button').length, 12, 'buttons: A−, A+, Слушать, Загрузить перевод, Копировать, Новая встреча, Скачать, Замер памяти, Поделиться журналом, Удалить модель, 2 in the journal');
 assert.equal($('#mtload').style.display, 'none', 'без модели в телефоне — только выбор файла'); assert.notEqual($('#mtpick').style.display, 'none');
-assert.match($('#ver').textContent, /21 дек/);
+assert.match($('#ver').textContent, /26 дек/);
 assert.equal(w.getComputedStyle(w.document.documentElement).getPropertyValue('--fs'), '31px', 'font size kept');
 assert.equal(workers.length, 0, 'no download before first use');
 // listen

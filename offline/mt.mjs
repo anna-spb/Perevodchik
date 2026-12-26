@@ -35,6 +35,15 @@ async function dbDo(idb, mode, fn) {
   } finally { db.close(); }
 }
 
+// Убирает из записи журнала иврит и перевод, оставляя цифры
+export function hideTalk(e) {
+  if (e.i === undefined) return e;
+  if (/^Перевожу строку/.test(e.s)) return { ...e, i: '(текст скрыт)' };
+  if (e.k === 'crash' && /Перевожу строку/.test(e.s)) { const k = e.i.indexOf('после шага'); return { ...e, i: k < 0 ? '(текст скрыт)' : e.i.slice(k) }; }
+  if (/^Строка \d+$/.test(e.s)) { const k = e.i.indexOf(' | '); if (k >= 0) return { ...e, i: e.i.slice(0, k) }; }
+  return e;
+}
+
 export function splitWords(text, max = MAX_WORDS) {
   const w = String(text).trim().split(/\s+/).filter(Boolean); const out = [];
   for (let i = 0; i < w.length; i += max) out.push(w.slice(i, i + max).join(' '));
@@ -52,7 +61,7 @@ export function createMt(ver, ui, env = {}) {
   const get = (k) => { try { return ls.getItem(k); } catch { return null; } };
   const set = (k, v) => { try { ls.setItem(k, v); } catch {} };
   let wll = null, state = 'none', loading = null, heartbeat = null, workRun = false, retryAt = 0;
-  let chain = Promise.resolve(), lineNo = 0, queued = 0;
+  let chain = Promise.resolve(), lineNo = 0, queued = 0, epoch = 0; // epoch растёт на «Новой встрече»
   const status = (t, kind) => { try { ui.status(t, kind); } catch {} };
   // обрыв прошлого раза смотрим сразу при создании, до любых новых шагов (шаги распознавания пишутся раньше загрузки перевода)
   const crash = J.interrupted(); if (crash) J.acknowledge();
@@ -201,15 +210,16 @@ export function createMt(ver, ui, env = {}) {
   // Перевод строки: по очереди, по одной; ждёт загрузку, если она идёт. null — перевода нет.
   // onPart(русский_пока, кусок, всего_кусков) — после каждого куска длинной строки, чтобы показывать по мере готовности
   function translate(he, onPart) {
-    const id = ++lineNo, t0 = performance.now(); queued++;
+    const id = ++lineNo, t0 = performance.now(), mine = epoch; queued++;
     const p = chain.then(async () => {
       if (loading) await loading;
-      if (state !== 'ready' || !wll) return null;
+      if (mine !== epoch || state !== 'ready' || !wll) return null;
       const wait = performance.now() - t0;
       J.step('Перевожу строку ' + id, he);
       const t1 = performance.now(); const outs = []; const tm = { cache_n: 0, prompt_n: 0, prompt_ms: 0, predicted_n: 0, predicted_ms: 0, got: false };
       const parts = splitWords(he);
       for (let k = 0; k < parts.length; k++) {
+        if (mine !== epoch) return null;
         const cap = env.opts && env.opts().capTokens ? maxTokensFor(parts[k]) : 128; // ограничение длины ответа: модель иногда «досочиняет»
         const r = await wll.createChatCompletion({ messages: [{ role: 'user', content: hyPrompt(parts[k]) }], max_tokens: cap, temperature: 0 });
         outs.push(cleanOut(r && r.choices && r.choices[0] && r.choices[0].message && r.choices[0].message.content || ''));
@@ -223,15 +233,19 @@ export function createMt(ver, ui, env = {}) {
       J.note('Строка ' + id, (ms / 1000).toFixed(1) + ' с перевод, ' + (wait / 1000).toFixed(1) + ' с ждала очереди' + tt + ' | ' + ru);
       return { ru, ms, waitMs: wait };
     }).catch((e) => { const msg = String(e && e.message || e); J.error('Перевод строки ' + id + ' не удался', msg); try { ui.err('Перевод', msg); } catch {} return { ru: '', error: msg }; })
-      .finally(() => { queued--; });
+      .finally(() => { if (mine === epoch) queued--; });
     chain = p;
     return p;
   }
 
+  // «Новая встреча»: всё, что ждёт в очереди, не переводится; идущий сейчас кусок досчитывается и отбрасывается
+  function cancelQueue() { if (queued) J.note('Новая встреча', 'очередь перевода снята: ' + queued); epoch++; queued = 0; }
+
   async function share() {
     const e = await envInfo().catch(() => ({}));
+    const noText = !!(env.opts && env.opts().noText);
     const head = 'Журнал переводчика, версия ' + ver + ', ' + new Date().toLocaleString('ru-RU') + '\n' + JSON.stringify(e);
-    const full = head + '\n\n— Перевод (Hy-MT3) —\n' + J.text() + '\n\n— Распознавание и ошибки приложения —\n' + ((ui.extra && ui.extra()) || 'ошибок нет');
+    const full = head + (noText ? '\nтекст разговора убран' : '') + '\n\n— Перевод (Hy-MT3) —\n' + J.text(noText ? hideTalk : null) + '\n\n— Распознавание и ошибки приложения —\n' + ((ui.extra && ui.extra()) || 'ошибок нет');
     try {
       const f = new File([full], 'zhurnal-perevodchika.txt', { type: 'text/plain' });
       if (navigator.share && navigator.canShare && navigator.canShare({ files: [f] })) { await navigator.share({ files: [f] }); return 'shared'; }
@@ -256,7 +270,7 @@ export function createMt(ver, ui, env = {}) {
   }
 
   return {
-    boot, start, translate, share, forget, onHide, stored,
+    boot, start, translate, cancelQueue, share, forget, onHide, stored,
     get retryAt() { return retryAt; },
     heap: () => (wll && wll._labHeap ? wll._labHeap().catch(e => ({ error: String(e && e.message || e) })) : Promise.resolve(null)),
     get state() { return state; }, get loading() { return loading; }, get queued() { return queued; },

@@ -73,6 +73,7 @@ details{font-size:15px}
       <label style="display:flex;gap:8px;align-items:center"><input id="mtcap" type="checkbox" style="width:auto;min-height:0"><small>Ограничить длину перевода по длине строки (обрывает «досочинение»)</small></label>
       <label style="display:flex;gap:8px;align-items:center"><input id="oldds" type="checkbox" style="width:auto;min-height:0"><small>Старое понижение частоты звука (для сравнения). Выключено: звук идёт в распознавание как есть.</small></label>
       <div class="row"><button id="asrmem">Замер памяти распознавания (4 варианта, ≈1 мин)</button></div>
+      <label style="display:flex;gap:8px;align-items:center"><input id="mtnotext" type="checkbox" style="width:auto;min-height:0"><small>Отправлять журнал без текста разговора (для рабочих встреч)</small></label>
       <div class="row"><button id="mtshare">Поделиться журналом</button><button id="mtdel">Удалить модель перевода из телефона</button></div>
       <details id="errlog"><summary><small>Журнал ошибок (<span id="errn">0</span>)</small></summary>
         <div class="row" style="margin-top:6px"><button id="errcopy">Скопировать журнал</button><button id="errclear">Очистить</button></div>
@@ -84,7 +85,7 @@ details{font-size:15px}
 <script>
 {
 // Hebrew speech recognition on the phone itself (asr-worker.js). Nothing is sent anywhere.
-const VER = '21 дек, 13:23';
+const VER = '26 дек, 17:50';
 const $ = s => document.querySelector(s);
 $('#ver').textContent = VER;
 // После падения вкладки Safari может открыть старую копию страницы. Сверяю с version.txt на сайте и, если версия новее,
@@ -112,6 +113,8 @@ $('#fsm').onclick = () => { fs = Math.max(16, fs - 3); applyFs(); };
 $('#fsp').onclick = () => { fs = Math.min(56, fs + 3); applyFs(); };
 $('#ns').checked = ls.get('gm-ns') === '1';
 $('#oldds').checked = ls.get('asr-oldds') === '1';
+$('#mtnotext').checked = ls.get('mt-notext') === '1';
+$('#mtnotext').onchange = () => ls.set('mt-notext', $('#mtnotext').checked ? '1' : '0');
 $('#oldds').onchange = () => { ls.set('asr-oldds', $('#oldds').checked ? '1' : '0'); if (on) say('Это включится со следующего нажатия «Слушать».'); };
 $('#ns').onchange = () => { ls.set('gm-ns', $('#ns').checked ? '1' : '0'); if (on) say('Шумодав включится со следующего нажатия «Слушать».'); };
 
@@ -156,31 +159,19 @@ function showPartial() {
   partEl.textContent = partial;
   if (atBottom) logEl.scrollTop = logEl.scrollHeight;
 }
-// Строка без букв («.») не переводится. Строка из 1–2 слов не переводится отдельно: её иврит идёт в перевод следующей строки
-// (или переводится сама, если за 4 с новой строки не было).
-let shortHe = null, shortTimer = null;
-const wordsOf = s => String(s).split(/\s+/).filter(w => /\p{L}/u.test(w)).length;
+// Строка без букв («.») не переводится. Каждая строка переводится сама по себе: короткие «да», «нет», числа
+// не склеиваются с соседней фразой (это мог быть другой человек, и склейка меняла смысл).
+const wordsOf = s => String(s).split(/\s+/).filter(w => /[\p{L}\p{N}]/u.test(w)).length;
 function addLine(text) {
   const atBottom = nearBottom();
   const x = { he: text, t: Date.now() };
-  const n = wordsOf(text), canMt = mt && (mt.state === 'ready' || mt.state === 'loading');
-  let src = text;
-  if (canMt && n > 0 && shortHe) { src = shortHe.he + ' ' + text; shortHe.joined = 1; redrawLine(shortHe); clearTimeout(shortTimer); shortHe = null; }
-  if (canMt && n > 0 && n <= 2 && src === text) { // короткая: ждёт соседку
-    lines.push(x); persist(); x.el = lineEl(text, x.t, '', x);
-    if (partEl) logEl.insertBefore(x.el, partEl); else logEl.append(x.el);
-    if (atBottom) logEl.scrollTop = logEl.scrollHeight;
-    shortHe = x; clearTimeout(shortTimer);
-    shortTimer = setTimeout(() => { if (shortHe !== x) return; shortHe = null; translateLine(x, x.he); }, 4000);
-    return;
-  }
-  const willTranslate = canMt && n > 0;
+  const willTranslate = mt && (mt.state === 'ready' || mt.state === 'loading') && wordsOf(text) > 0;
   if (willTranslate) x.wait = 1;
   lines.push(x); persist();
   x.el = lineEl(text, x.t, '', x);
   if (partEl) logEl.insertBefore(x.el, partEl); else logEl.append(x.el);
   if (atBottom) logEl.scrollTop = logEl.scrollHeight;
-  if (willTranslate) translateLine(x, src);
+  if (willTranslate) translateLine(x, text);
 }
 function translateLine(x, src) {
   x.wait = 1; redrawLine(x); showCnt();
@@ -368,7 +359,8 @@ $('#clr').onclick = () => {
   const b = $('#clr');
   if (b.dataset.a !== '1') { b.dataset.a = '1'; b.textContent = 'Точно стереть?'; setTimeout(() => { b.dataset.a = ''; b.textContent = 'Новая встреча'; }, 3000); return; }
   b.dataset.a = ''; b.textContent = 'Новая встреча';
-  lines = []; persist(); draw(); say('Чисто.');
+  if (mt) mt.cancelQueue(); // старые строки из очереди не переводим: они бы тормозили новую встречу
+  lines = []; phrases = 0; persist(); draw(); showCnt(); say('Чисто.');
 };
 $('#errcopy').onclick = () => copyText('Журнал ошибок переводчика (версия ' + VER + ')\n' + (errLines() || 'Ошибок нет.'), 'Журнал скопирован, вставь его в чат.');
 $('#errclear').onclick = () => { errLog = []; ls.set('gm-errlog', '[]'); showErrLog(); say('Журнал ошибок очищен.'); };
@@ -465,7 +457,7 @@ async function asrMemCheck() {
 }
 $('#asrmem').onclick = () => { asrMemCheck(); };
 /* ---------- настройки перевода: потоки (нужна изоляция страницы через sw.js), сборка движка, длина ответа ---------- */
-const mtOpts = () => ({ threads: +(ls.get('mt-threads') || 1), wasm: ls.get('mt-wasm') || 'compat', capTokens: ls.get('mt-cap') === '1' });
+const mtOpts = () => ({ threads: +(ls.get('mt-threads') || 1), wasm: ls.get('mt-wasm') || 'compat', capTokens: ls.get('mt-cap') === '1', noText: ls.get('mt-notext') === '1' });
 $('#mtthreads').value = String(mtOpts().threads); $('#mtwasm').value = mtOpts().wasm; $('#mtcap').checked = mtOpts().capTokens;
 $('#mtwasm').onchange = () => { ls.set('mt-wasm', $('#mtwasm').value); say('Сборка движка сменится при следующей загрузке перевода.'); };
 $('#mtcap').onchange = () => { ls.set('mt-cap', $('#mtcap').checked ? '1' : '0'); say($('#mtcap').checked ? 'Длина перевода ограничена.' : 'Длина перевода без ограничения.'); };
